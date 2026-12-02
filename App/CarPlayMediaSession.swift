@@ -112,12 +112,13 @@ final class CarPlayMediaSession {
             }
             let proposed = values["features"] as? [String] ?? []
             onLog?(CWL("iPhone 提议的会话功能：{1}", [String(describing: proposed.joined(separator: ", "))]))
-            // Confirm the H.264 level explicitly when offered. Omitting it makes the
-            // initial SETUP response less specific than the iPhone's advertised codec profile.
-            let supported: Set<String> = hevc ? ["viewAreas", "hevc", "h.264Level5.1"] : ["viewAreas", "h.264Level5.1"]
-            let features = proposed.filter { supported.contains($0) }
+            // Match the reference receiver's conservative profile: this /info response
+            // advertises one display only, so do not claim alternate-screen or buffered
+            // multi-display capabilities. H.264 level is implicit in the single-display
+            // profile; HEVC is acknowledged only when /info actually includes hevcInfo.
+            let features = proposed.filter { $0 == "viewAreas" || ($0 == "hevc" && hevc) }
             response = ["eventPort": listener.port, "timingPort": timing!.port, "enabledFeatures": features]
-            onLog?(CWL("事件/时钟同步监听器已就绪：{1}/{2}；初始 SETUP 无 streams，已回应 enabledFeatures={3}",
+            onLog?(CWL("事件/时钟同步监听器已就绪：{1}/{2}；初始 SETUP 无 streams，保守回应 enabledFeatures={3}",
                 [String(describing: listener.port), String(describing: timing!.port), features.joined(separator: ",")]))
         }
         return try PropertyListSerialization.data(fromPropertyList: response, format: .binary, options: 0)
