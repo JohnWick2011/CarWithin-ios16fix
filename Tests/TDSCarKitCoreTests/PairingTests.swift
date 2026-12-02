@@ -26,7 +26,8 @@ final class PairingTests: XCTestCase {
         XCTAssertThrowsError(try receiver.receive(Data()))
     }
     func testPairVerifyTrustedControllerAndKeyDirections() throws { try verify(known: true) }
-    func testPairVerifyRejectsUnknownController() throws { try verify(known: false) }
+    func testPairVerifyReturnsUnknownPairingStatusForUnknownController() throws { try verify(known: false) }
+    func testPairVerifyReturnsUnknownPairingStatusForStaleControllerKey() throws { try verify(known: true, staleKey: true) }
     func testPairVerifyRejectsOutOfSequence() {
         let server = PairVerify(identifier: "receiver", signingKey: .init(), lookup: { _ in nil })
         XCTAssertThrowsError(try server.handle(TLV8.encode([(6, Data([3])), (5, Data(count: 16))])))
