@@ -38,7 +38,10 @@ final class PairingTests: XCTestCase {
         let controller = Curve25519.Signing.PrivateKey()
         let clientEphemeral = Curve25519.KeyAgreement.PrivateKey()
         let server = PairVerify(identifier: "receiver", signingKey: accessory,
-            lookup: { id in known && id == "phone" ? controller.publicKey : nil })
+            lookup: { id in
+                guard id == "phone", known else { return nil }
+                return staleKey ? Curve25519.Signing.PrivateKey().publicKey : controller.publicKey
+            })
         let m2 = try TLV8.decode(server.handle(TLV8.encode([(6, Data([1])), (3, clientEphemeral.publicKey.rawRepresentation)])))
         let serverEphemeral = try XCTUnwrap(m2[3])
         let shared = try clientEphemeral.sharedSecretFromKeyAgreement(with: .init(rawRepresentation: serverEphemeral))
