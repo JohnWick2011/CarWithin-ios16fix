@@ -822,6 +822,24 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         ])
         receiver.onLog = { [weak self] in self?.log($0) }; bluetooth.onLog = { [weak self] in self?.log($0) }
         receiver.onControlConnected = { [weak self] in self?.sameDevice.didConnectControl() }
+        receiver.onVerifiedNoAuth = { [weak self] in
+            guard let self, self.running, self.modeControl.selectedSegmentIndex == 1 else { return }
+            guard !self.identityRotatedForAuth else {
+                self.log(CWL("AirPlay 身份自动轮换后仍未进入 /auth-setup；请手动停止并重新启动 CarPlay"))
+                self.statusLabel.text = CWL("配对恢复未成功，请手动停止并重新启动 CarPlay。")
+                return
+            }
+            self.identityRotatedForAuth = true
+            self.rotateAirPlayIdentityOnNextStart = true
+            self.log(CWL("Pair-Verify 后未进入 /auth-setup，2 秒后轮换 AirPlay 身份并自动重启一次"))
+            self.restartingAutomatically = true
+            self.stop()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                guard let self else { return }
+                if !self.running { self.toggleReceiver() }
+                self.restartingAutomatically = false
+            }
+        }
         receiver.onVideo = { [weak self] data, codec in
             guard let self, self.running else { return }
             if self.outputMode == .airPlay { self.airPlayLastVideoAt = ProcessInfo.processInfo.systemUptime }
