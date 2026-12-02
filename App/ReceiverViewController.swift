@@ -1781,7 +1781,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     @objc private func toggleReceiver() {
         if running || waitingForNetwork { stop(); return }
-        if !restartingAutomatically { networkRestartCount = 0 }
+        if !restartingAutomatically {
+            networkRestartCount = 0
+            identityRotatedForAuth = false
+            rotateAirPlayIdentityOnNextStart = false
+        }
         clearStartupHint()
         updateCheckTask?.cancel()
         view.endEditing(true)
