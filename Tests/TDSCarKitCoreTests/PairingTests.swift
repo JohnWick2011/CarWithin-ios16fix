@@ -33,7 +33,7 @@ final class PairingTests: XCTestCase {
         XCTAssertThrowsError(try server.handle(TLV8.encode([(6, Data([3])), (5, Data(count: 16))])))
         XCTAssertNil(server.keys)
     }
-    private func verify(known: Bool) throws {
+    private func verify(known: Bool, staleKey: Bool = false) throws {
         let accessory = Curve25519.Signing.PrivateKey()
         let controller = Curve25519.Signing.PrivateKey()
         let clientEphemeral = Curve25519.KeyAgreement.PrivateKey()
