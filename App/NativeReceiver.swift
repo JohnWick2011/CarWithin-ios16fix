@@ -489,6 +489,7 @@ final class NativeReceiver {
         let verifiedStreams = CarPlayMediaSession.VerifiedMediaStreams()
         var parser = RTSPParser()
         var authenticated = false
+        var verifiedNoAuthReported = false
         var setup: PairSetup?
         var verify: PairVerify?
         var cipher: ControlCipher?
