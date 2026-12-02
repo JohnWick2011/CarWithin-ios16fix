@@ -18,6 +18,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let antBMS = ANTBMSController()
     private let bluetooth = BLEBootstrap()
     private let sameDevice = SameDeviceProbe()
+    /// iAP2 must start only after the AirPlay RTSP Bonjour record is visible.
+    private var airPlayServiceRegistered = false
+    private var pendingAccessoryStart: (() -> Void)?
     private let transportProbe = DirectAccessoryTransport()
     private let controlBrowser = CarPlayControlBrowser()
     private let receiverBrowser = TDSCarKitReceiverBrowser()
@@ -937,6 +940,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         keepAlive.onLog = { [weak self] in self?.log($0) }
         pictureInPicture.onRestore = { [weak self] in
             self?.hideFullscreen()
+        }
+        receiver.onAirPlayServiceRegistered = { [weak self] in
+            guard let self, self.running else { return }
+            self.airPlayServiceRegistered = true
+            guard let pending = self.pendingAccessoryStart else { return }
+            self.pendingAccessoryStart = nil
+            self.log(CWL("AirPlay Bonjour 服务已注册，现在创建 iAP2 配件端点"))
+            pending()
         }
         receiver.onFailure = { [weak self] in self?.stop() }
         bluetooth.onFailure = { [weak self] message in
@@ -1863,11 +1874,23 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             UIApplication.shared.isIdleTimerDisabled = true
             let startupID = UUID()
             localStartupID = startupID
+            airPlayServiceRegistered = false
+            pendingAccessoryStart = nil
             receiver.onListening = { [weak self] port in
                 guard let self, self.running, self.localStartupID == startupID else { return }
                 var live = config; live.port = port
                 self.controlBrowser.start()
-                self.sameDevice.start(configuration: live, identity: identity)
+                let beginAccessory = { [weak self] in
+                    guard let self, self.running, self.localStartupID == startupID else { return }
+                    self.log(CWL("创建配件端点，开始建立 iAP2（AirPlay Bonjour 已就绪）"))
+                    self.sameDevice.start(configuration: live, identity: identity)
+                }
+                if self.airPlayServiceRegistered {
+                    beginAccessory()
+                } else {
+                    self.pendingAccessoryStart = beginAccessory
+                    self.log(CWL("等待 _airplay._tcp Bonjour 注册完成，暂不启动 iAP2"))
+                }
             }
             prepareExternalOutput(configuration: config)
             receiver.start(configuration: config, identity: identity, preferredViewer: primaryViewer)
@@ -2042,6 +2065,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             antBMS.setReceiving(false)
         }
         localStartupID = nil
+        airPlayServiceRegistered = false
+        pendingAccessoryStart = nil
         networkStartupTask?.cancel()
         networkStartupTask = nil
         waitingForNetwork = false
