@@ -546,8 +546,21 @@ final class NativeReceiver {
         }
     }
     private func finishReceive(_ connection: NWConnection, id: UUID, state: SessionState) {
+        reportVerifiedNoAuthIfNeeded(id: id, state: state)
         if usesKoveVideoLifecycle { closeMediaSession(id: id, state: state); connection.cancel() }
-        else { connection.cancel(); connections.removeValue(forKey: id) }
+        else {
+            connection.cancel()
+            connections.removeValue(forKey: id)
+            sessions.removeValue(forKey: id)
+        }
+    }
+
+    private func reportVerifiedNoAuthIfNeeded(id: UUID, state: SessionState) {
+        guard connections[id] != nil, state.cipher != nil,
+              !state.authenticated, !state.verifiedNoAuthReported else { return }
+        state.verifiedNoAuthReported = true
+        log(CWL("Pair-Verify 已通过，但连接结束前未收到 /auth-setup；准备恢复 AirPlay 配对身份"))
+        DispatchQueue.main.async { [weak self] in self?.onVerifiedNoAuth?() }
     }
     private func closeMediaSession(id: UUID, state: SessionState) {
         // Stop on the actual terminal receive event, even if NWConnection's later
