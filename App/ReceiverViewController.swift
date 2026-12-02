@@ -1884,6 +1884,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     guard let self, self.running, self.localStartupID == startupID else { return }
                     self.log(CWL("创建配件端点，开始建立 iAP2（AirPlay Bonjour 已就绪）"))
                     self.sameDevice.start(configuration: live, identity: identity)
+                    self.sameDevice.bonjourDidRegister()
                 }
                 if self.airPlayServiceRegistered {
                     beginAccessory()
