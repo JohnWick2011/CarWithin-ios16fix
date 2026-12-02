@@ -37,7 +37,7 @@ jobs:
               if not encoded:
                   sys.exit(f"::error::Missing repository secret: {secret_name}")
               # GitHub Secrets should contain the Base64 encoding of each original file.
-              compact = re.sub(r"\\s+", "", encoded)
+              compact = re.sub(r"\s+", "", encoded)
               try:
                   data = base64.b64decode(compact, validate=True)
               except Exception:
