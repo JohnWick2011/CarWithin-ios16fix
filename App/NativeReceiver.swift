@@ -293,6 +293,11 @@ final class NativeReceiver {
                 case .ready:
                     guard let actualPort = candidate.port?.rawValue else { self.fail(CWL("监听器未获得端口")); return }
                     self.log(CWL("原生 RTSP 监听器已在端口 {1} 就绪", [String(describing: actualPort)]))
+                    let networkPath = candidate.currentPath
+                    let interfaces = networkPath?.availableInterfaces.map { $0.name }.joined(separator: ", ") ?? "未知"
+                    self.log(CWL("RTSP 监听网络路径：IPv4 {1}，IPv6 {2}，可用接口 {3}", [
+                        String(describing: networkPath?.supportsIPv4 ?? false),
+                        String(describing: networkPath?.supportsIPv6 ?? false), interfaces]))
                     let advertiseDiscovery = self.airPlayIdentity != nil
                     DispatchQueue.main.async { [weak self] in
                         guard let self else { return }
@@ -306,6 +311,8 @@ final class NativeReceiver {
                         }
                         onReady?(actualPort)
                     }
+                case .waiting(let error):
+                    self.log(CWL("RTSP 监听器等待网络条件：{1}", [String(describing: error.localizedDescription)]))
                 case .failed(let error):
                     if port != nil, case .posix(.EADDRINUSE) = error {
                         self.log(CWL("端口 {1} 已被占用，正在申请可用端口", [String(describing: port!)]))
@@ -521,6 +528,9 @@ final class NativeReceiver {
         var cipher: ControlCipher?
         var media: CarPlayMediaSession?
         var peerAddress = ""
+        var videoAccessUnits = 0
+        var videoBytes = 0
+        var firstVideoKeyframeLogged = false
         init(credentials: AirPlayCredentials?) {
             if let credentials {
                 setup = PairSetup(identifier: credentials.identifier, signingKey: credentials.signingKey) {
@@ -685,6 +695,18 @@ final class NativeReceiver {
                         work: ProcessInfo.processInfo.systemUptime - diagnosticArrival) }
                     #endif
                     let keyframe = Self.containsRandomAccess(data, codec: codec)
+                    if let state {
+                        state.videoAccessUnits += 1
+                        state.videoBytes += data.count
+                        if state.videoAccessUnits == 1 {
+                            self.log(CWL("CarPlay 首个视频访问单元已收到：{1}，{2} 字节", [codec.displayName, String(data.count)]))
+                        }
+                        if keyframe && !state.firstVideoKeyframeLogged {
+                            state.firstVideoKeyframeLogged = true
+                            self.log(CWL("CarPlay 首个关键帧已收到：{1}，累计 {2} 个访问单元 / {3} 字节", [
+                                codec.displayName, String(state.videoAccessUnits), String(state.videoBytes)]))
+                        }
+                    }
                     if keyframe, self.koveVideoSource.currentSource == nil || self.koveVideoSource.accepts(media.videoSourceID) {
                         self.keyframeArrived()
                     }
@@ -741,7 +763,9 @@ final class NativeReceiver {
                 state.media = media
             }
             do {
-                return RTSPResponse(body: try state.media!.setup(request.body), contentType: "application/x-apple-binary-plist")
+                let setupBody = try state.media!.setup(request.body)
+                log(CWL("CarPlay SETUP 已完成，媒体协商响应 {1} 字节", [String(setupBody.count)]))
+                return RTSPResponse(body: setupBody, contentType: "application/x-apple-binary-plist")
             } catch let refusal as CarPlayMediaSession.VerifiedMediaStreams.Refusal {
                 log(refusal == .reusedID ? "CarPlay screen: retired stream ID; a fresh video SETUP is required"
                                          : "CarPlay screen: stream ID history full; a new verified control session is required")
