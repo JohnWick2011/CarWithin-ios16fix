@@ -15,6 +15,41 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Restore MFi identity from repository secrets
+        env:
+          ID_CERTIFICATE_P7B: ${{ secrets.ID_CERTIFICATE_P7B }}
+          ID_LEAF_CER: ${{ secrets.ID_LEAF_CER }}
+          ID_PRIVATE_X963: ${{ secrets.ID_PRIVATE_X963 }}
+        run: |
+          python3 - <<'PY'
+          import base64, os, pathlib, re, sys
+
+          names = {
+              "ID_CERTIFICATE_P7B": "certificate.p7b",
+              "ID_LEAF_CER": "leaf.cer",
+              "ID_PRIVATE_X963": "private.x963",
+          }
+          target = pathlib.Path("App/BundledIdentity")
+          target.mkdir(parents=True, exist_ok=True)
+
+          for secret_name, filename in names.items():
+              encoded = os.environ.get(secret_name, "").strip()
+              if not encoded:
+                  sys.exit(f"::error::Missing repository secret: {secret_name}")
+              # GitHub Secrets should contain the Base64 encoding of each original file.
+              compact = re.sub(r"\\s+", "", encoded)
+              try:
+                  data = base64.b64decode(compact, validate=True)
+              except Exception:
+                  sys.exit(f"::error::Secret {secret_name} is not valid Base64. Store the file's Base64 text in this secret.")
+              if not data or len(data) > 65536:
+                  sys.exit(f"::error::{secret_name} decoded to an empty or oversized file.")
+              output = target / filename
+              output.write_bytes(data)
+              output.chmod(0o600)
+              print(f"Restored {filename} ({len(data)} bytes)")
+          PY
+
       - name: Generate Xcode Project
         run: python3 Tools/generate_project.py
 
