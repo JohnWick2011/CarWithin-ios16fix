@@ -827,7 +827,19 @@ final class NativeReceiver {
             return RTSPResponse(body: body, contentType: "application/pairing+tlv8")
         case ("POST", "/pair-verify"):
             guard state.cipher == nil, let verify = state.verify else { throw ProtocolError.malformed(CWL("pair-verify 不可用")) }
-            return RTSPResponse(body: try verify.handle(request.body), contentType: "application/pairing+tlv8")
+            let responseBody = try verify.handle(request.body)
+            let requestFields = try TLV8.decode(request.body)
+            let responseFields = try TLV8.decode(responseBody)
+            let requestState = requestFields[6]?.first ?? 0
+            let responseState = responseFields[6]?.first ?? 0
+            let responseHex = responseBody.map { String(format: "%02x", $0) }.joined()
+            let cseq = request.headers["cseq"] ?? "-"
+            let hkp = request.headers["x-apple-hkp"] ?? "absent"
+            let requestType = request.headers["content-type"] ?? "absent"
+            log(CWL("Pair-Verify M{1} 响应诊断：请求状态={2}，响应状态={3}，响应TLV={4}，CSeq={5}，HKP={6}，请求类型={7}，RTSP={8}",
+                [String(responseState), String(requestState), String(responseState), responseHex,
+                 cseq, hkp, requestType, request.version]))
+            return RTSPResponse(body: responseBody, contentType: "application/pairing+tlv8")
         case ("GET", "/info"), ("POST", "/info"):
             let info = CarPlayInfo.build(configuration)
             let displays = info["displays"] as? [[String: Any]] ?? []
