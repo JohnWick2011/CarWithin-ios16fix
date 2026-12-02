@@ -87,10 +87,20 @@ final class MediaTiming {
     private var timer: DispatchSourceTimer?
     private var pending: Data?
     private var offset: Double = 0
+    private var sentRequests = 0
+    private var receivedRequests = 0
+    private var receivedResponses = 0
+    private var lastRoundTrip: Double?
+    var onLog: ((String) -> Void)?
+    private let peerPort: UInt16
     private let origin = Date().timeIntervalSince1970 + 2_208_988_800
     private let monotonic = ProcessInfo.processInfo.systemUptime
     private func now() -> Double { origin + ProcessInfo.processInfo.systemUptime - monotonic + offset }
     func timestamp() -> UInt64 { Self.encode(now()).reduce(UInt64(0)) { ($0 << 8) | UInt64($1) } }
+    var diagnosticSummary: String {
+        let rtt = lastRoundTrip.map { String(format: "%.1fms", $0 * 1000) } ?? "n/a"
+        return "NTP tx=\(sentRequests), req=\(receivedRequests), resp=\(receivedResponses), RTT=\(rtt), offset=\(String(format: "%.3fms", offset * 1000))"
+    }
     private static func encode(_ time: Double) -> Data {
         let seconds = UInt64(time.rounded(.down)), fraction = UInt64((time - time.rounded(.down)) * 4_294_967_296)
         let value = (seconds << 32) | fraction
@@ -101,6 +111,7 @@ final class MediaTiming {
         return Double(value >> 32) + Double(value & 0xffffffff) / 4_294_967_296
     }
     init(queue: DispatchQueue, peerAddress: String, peerPort: UInt16) throws {
+        self.peerPort = peerPort
         let fd = socket(AF_INET, SOCK_DGRAM, 0)
         guard fd >= 0 else { throw POSIXError(.EIO) }
         var remote = sockaddr_in(); remote.sin_len = UInt8(MemoryLayout<sockaddr_in>.size); remote.sin_family = sa_family_t(AF_INET); remote.sin_port = peerPort.bigEndian
@@ -112,10 +123,13 @@ final class MediaTiming {
         let named = withUnsafeMutablePointer(to: &local) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &size) } }
         guard named == 0 else { close(fd); throw POSIXError(.EIO) }
         port = UInt16(bigEndian: local.sin_port)
-        let send: (Data) -> Void = { data in
-            data.withUnsafeBytes { bytes in
-                _ = withUnsafePointer(to: &remote) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sendto(fd, bytes.baseAddress, bytes.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+        let send: (Data) -> Bool = { data in
+            let result = data.withUnsafeBytes { bytes in
+                withUnsafePointer(to: &remote) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    sendto(fd, bytes.baseAddress, bytes.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                } }
             }
+            return result == data.count
         }
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue); self.source = source
         source.setEventHandler { [weak self] in
@@ -125,13 +139,25 @@ final class MediaTiming {
             guard length == 32, peer.sin_addr.s_addr == remote.sin_addr.s_addr, peer.sin_port == remote.sin_port else { return }
             let message = Data(bytes.prefix(length))
             if bytes[1] == 210 {
+                self.receivedRequests += 1
                 var response = Data([0x80, 211, 0, 7]) + Data(count: 4)
-                response += message.suffix(8); response += Self.encode(self.now()); response += Self.encode(self.now()); send(response)
+                response += message.suffix(8); response += Self.encode(self.now()); response += Self.encode(self.now())
+                let sent = send(response)
+                if self.receivedRequests == 1 {
+                    self.onLog?("时钟同步：收到 iPhone NTP 请求并\(sent ? "已回复" : "回复发送失败")，对端端口=\(self.peerPort)")
+                }
             } else if bytes[1] == 211, let pending = self.pending, message.subdata(in: 8..<16) == pending {
                 let t1 = Self.decode(pending), t2 = Self.decode(message.subdata(in: 16..<24)), t3 = Self.decode(message.suffix(8)), t4 = self.now()
                 let rtt = (t4 - t1) - (t3 - t2)
-                if rtt >= 0, rtt < 1 { self.offset += ((t2 - t1) + (t3 - t4)) / 2 }
+                if rtt >= 0, rtt < 1 {
+                    self.offset += ((t2 - t1) + (t3 - t4)) / 2
+                    self.lastRoundTrip = rtt
+                }
+                self.receivedResponses += 1
                 self.pending = nil
+                if self.receivedResponses == 1 || self.receivedResponses % 10 == 0 {
+                    self.onLog?("时钟同步：收到 iPhone NTP 响应，\(self.diagnosticSummary)")
+                }
             }
         }
         source.setCancelHandler { close(fd) }; source.resume()
@@ -141,9 +167,15 @@ final class MediaTiming {
             timer.setEventHandler { [weak self] in
                 guard let self else { return }
                 let stamp = Self.encode(self.now()); self.pending = stamp
-                send(Data([0x80, 210, 0, 7]) + Data(count: 20) + stamp)
+                let sent = send(Data([0x80, 210, 0, 7]) + Data(count: 20) + stamp)
+                self.sentRequests += 1
+                if self.sentRequests == 1 {
+                    self.onLog?("时钟同步：已向 iPhone 发送首个 NTP 请求，目标端口=\(self.peerPort)，本地端口=\(self.port)，发送成功=\(sent)")
+                }
             }
             timer.resume()
+        } else {
+            onLog?("时钟同步：iPhone 未提供有效 timingPort，未启动主动 NTP 请求")
         }
     }
     func stop() { timer?.cancel(); timer = nil; source?.cancel(); source = nil }
