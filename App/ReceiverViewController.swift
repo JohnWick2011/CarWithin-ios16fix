@@ -117,6 +117,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// 0 = normal, 1 = 30 FPS, 2 = also at most 720p. Raised by CWL("自动重启") when a browser keeps hitching.
     private var lightLevel = 0
     private var restartingAutomatically = false
+    private var rotateAirPlayIdentityOnNextStart = false
+    private var identityRotatedForAuth = false
     private var pendingRestartReason: String?
     private let appearanceControl = ChoiceMenu(items: ReceiverConfiguration.Appearance.allCases.map(\.title))
     /// CarPlay keys under the inline video.
