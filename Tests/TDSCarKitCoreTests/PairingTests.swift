@@ -56,8 +56,12 @@ final class PairingTests: XCTestCase {
         let m3Box = try ChaChaPoly.seal(TLV8.encode([(1, Data("phone".utf8)), (10, signature)]),
             using: encryptionKey, nonce: PairVerify.nonce("PV-Msg03"))
         let m3 = TLV8.encode([(6, Data([3])), (5, m3Box.ciphertext + m3Box.tag)])
-        if !known {
-            XCTAssertThrowsError(try server.handle(m3)); XCTAssertNil(server.keys); return
+        if !known || staleKey {
+            let response = try TLV8.decode(server.handle(m3))
+            XCTAssertEqual(response[6], Data([2]))
+            XCTAssertEqual(response[7], Data([1]))
+            XCTAssertNil(server.keys)
+            return
         }
         XCTAssertEqual(try TLV8.decode(server.handle(m3))[6], Data([4]))
         let keys = try XCTUnwrap(server.keys)
