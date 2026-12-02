@@ -330,7 +330,14 @@ final class NativeReceiver {
                         self.log(CWL("收到控制连接"))
                         DispatchQueue.main.async { [weak self] in self?.onControlConnected?() }
                         self.receive(connection, id: id, state: state, configuration: configuration, identity: identity)
-                    case .failed, .cancelled:
+                    case .failed(let error):
+                        self.log(CWL("控制连接 TCP 失败（{1}）：{2}",
+                            [String(describing: state.peerAddress), String(describing: error.localizedDescription)]))
+                        self.reportVerifiedNoAuthIfNeeded(id: id, state: state)
+                        if self.usesKoveVideoLifecycle { self.closeMediaSession(id: id, state: state) }
+                        else { state.media?.stop(); self.sessions.removeValue(forKey: id); self.connections.removeValue(forKey: id) }
+                    case .cancelled:
+                        self.log(CWL("控制连接 TCP 已关闭（{1}）", [String(describing: state.peerAddress)]))
                         self.reportVerifiedNoAuthIfNeeded(id: id, state: state)
                         if self.usesKoveVideoLifecycle { self.closeMediaSession(id: id, state: state) }
                         else { state.media?.stop(); self.sessions.removeValue(forKey: id); self.connections.removeValue(forKey: id) }
