@@ -6,6 +6,7 @@ import CoreGraphics
 final class NativeReceiver {
     private let queue = DispatchQueue(label: "TDSCarKit.receiver")
     private var listener: NWListener?
+    private var pathMonitor: NWPathMonitor?
     private var connections: [UUID: NWConnection] = [:]
     private var sessions: [UUID: SessionState] = [:]
     /// Access units handed to the main thread but not yet consumed. Over the limit, the local
@@ -275,6 +276,17 @@ final class NativeReceiver {
     }
     private func listen(configuration: ReceiverConfiguration, identity: AccessoryIdentity, port: UInt16?, onReady: ((UInt16) -> Void)?) {
         let generation = self.generation
+        pathMonitor?.cancel()
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard let self, self.generation == generation else { return }
+            let interfaces = path.availableInterfaces.map { $0.name }.joined(separator: ", ")
+            self.log(CWL("RTSP 网络路径更新：状态 {1}，IPv4 {2}，IPv6 {3}，接口 {4}", [
+                String(describing: path.status), String(describing: path.supportsIPv4),
+                String(describing: path.supportsIPv6), interfaces.isEmpty ? "无" : interfaces]))
+        }
+        pathMonitor = monitor
+        monitor.start(queue: queue)
         do {
             let candidate = try NWListener(using: .tcp, on: port.flatMap(NWEndpoint.Port.init(rawValue:)) ?? .any)
             if let airPlayIdentity {
@@ -293,11 +305,6 @@ final class NativeReceiver {
                 case .ready:
                     guard let actualPort = candidate.port?.rawValue else { self.fail(CWL("监听器未获得端口")); return }
                     self.log(CWL("原生 RTSP 监听器已在端口 {1} 就绪", [String(describing: actualPort)]))
-                    let networkPath = candidate.currentPath
-                    let interfaces = networkPath?.availableInterfaces.map { $0.name }.joined(separator: ", ") ?? "未知"
-                    self.log(CWL("RTSP 监听网络路径：IPv4 {1}，IPv6 {2}，可用接口 {3}", [
-                        String(describing: networkPath?.supportsIPv4 ?? false),
-                        String(describing: networkPath?.supportsIPv6 ?? false), interfaces]))
                     let advertiseDiscovery = self.airPlayIdentity != nil
                     DispatchQueue.main.async { [weak self] in
                         guard let self else { return }
@@ -486,6 +493,7 @@ final class NativeReceiver {
     private func stopOnQueue() {
         DispatchQueue.main.async { [weak self] in self?.discoveryService?.stop(); self?.discoveryService = nil }
         generation = UUID(); listener?.cancel(); listener = nil
+        pathMonitor?.cancel(); pathMonitor = nil
         videoOutput.stop()
         carLife.stop()
         zeeho.stop()
