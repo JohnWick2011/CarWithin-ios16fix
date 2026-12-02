@@ -1,13 +1,10 @@
 
-name: iOS Build
+name: Build TrollStore IPA
 
 on:
   push:
     branches:
       - fix/ios16.5-pair-verify-auth-setup
-  pull_request:
-    branches:
-      - main
   workflow_dispatch:
 
 jobs:
@@ -18,26 +15,51 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Show Xcode Version
-        run: xcodebuild -version
-
       - name: Generate Xcode Project
         run: python3 Tools/generate_project.py
 
-      - name: Build iOS App
+      - name: Build Unsigned iOS App
         run: |
           xcodebuild \
             -project TDSCarKit.xcodeproj \
             -scheme TDSCarKit \
             -configuration Release \
             -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
             CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
             PRODUCT_BUNDLE_IDENTIFIER=com.hanlinzhou.SameDeviceCarPlayPoC \
             -derivedDataPath build/source
 
-      - name: Upload Build Artifact
+      - name: Package TrollStore IPA
+        run: |
+          APP_PATH="build/source/Build/Products/Release-iphoneos/TDSCarKit.app"
+
+          if [ ! -d "$APP_PATH" ]; then
+            echo "ERROR: TDSCarKit.app not found"
+            find build/source/Build/Products -maxdepth 4 -print
+            exit 1
+          fi
+
+          rm -rf Payload
+          mkdir -p Payload
+
+          cp -R "$APP_PATH" Payload/
+
+          # Ensure the app is not Apple code-signed
+          rm -rf Payload/TDSCarKit.app/_CodeSignature
+
+          # Create standard IPA structure
+          ditto -c -k --sequesterRsrc --keepParent Payload CarWithin-TrollStore.ipa
+
+          echo "IPA created:"
+          ls -lh CarWithin-TrollStore.ipa
+
+      - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: CarWithin-iOS-unsigned
-          path: build/source/Build/Products/Release-iphoneos/*.app
+          name: CarWithin-TrollStore-IPA
+          path: CarWithin-TrollStore.ipa
           if-no-files-found: error
+          retention-days: 14
