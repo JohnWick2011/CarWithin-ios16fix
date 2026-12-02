@@ -578,8 +578,8 @@ final class NativeReceiver {
                         if state.cipher != nil { state.decryptedControlBytes += plaintext.count }
                         guard let request = try state.parser.append(plaintext, maximumRequests: 1).first else {
                             if state.cipher != nil && !plaintext.isEmpty {
-                                self.log(CWL("加密控制数据已解密但尚未组成完整 RTSP 请求：明文 {1} 字节，解析缓存 {2} 字节",
-                                    [String(plaintext.count), String(state.parserBufferedCountForDiagnostics)]))
+                                self.log(CWL("加密控制数据已解密，但尚未组成完整 RTSP 请求：本次明文 {1} 字节",
+                                    [String(plaintext.count)]))
                             }
                             break
                         }
