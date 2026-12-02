@@ -826,7 +826,7 @@ final class NativeReceiver {
             }
         case ("RECORD", _):
             guard state.media != nil else { throw ProtocolError.malformed(CWL("在 SETUP 前收到 RECORD")) }
-            log(CWL("已接受 CarPlay RECORD，正在等待视频"))
+            log(CWL("已接受 CarPlay RECORD，正在等待视频；{1}", [state.media?.timingDiagnosticSummary ?? "时钟同步状态不可用"]))
             return RTSPResponse()
         case ("POST", "/pair-setup"):
             guard state.cipher == nil, let setup = state.setup else { throw ProtocolError.malformed(CWL("pair-setup 不可用")) }
@@ -857,10 +857,19 @@ final class NativeReceiver {
             let displaySizes = displays.map { display in
                 "\((display["widthPixels"] as? NSNumber)?.intValue ?? 0)x\((display["heightPixels"] as? NSNumber)?.intValue ?? 0)"
             }
+            let viewAreaSummaries = displays.map { display -> String in
+                let areas = display["viewAreas"] as? [[String: Any]] ?? []
+                let rects = areas.map { area -> String in
+                    let safe = area["safeArea"] as? [String: Any] ?? [:]
+                    return "view=\((area["originXPixels"] as? NSNumber)?.intValue ?? 0),\((area["originYPixels"] as? NSNumber)?.intValue ?? 0) \((area["widthPixels"] as? NSNumber)?.intValue ?? 0)x\((area["heightPixels"] as? NSNumber)?.intValue ?? 0); safe=\((safe["originXPixels"] as? NSNumber)?.intValue ?? 0),\((safe["originYPixels"] as? NSNumber)?.intValue ?? 0) \((safe["widthPixels"] as? NSNumber)?.intValue ?? 0)x\((safe["heightPixels"] as? NSNumber)?.intValue ?? 0)"
+                }
+                return "initial=\(display["initialViewArea"] ?? "missing"), adjacent=\(display["adjacentViewAreas"] ?? "missing"), areas=[\(rects.joined(separator: " | "))]"
+            }
             log(CWL("响应 /info：显示器数量={1}，类型={2}，尺寸={3}，hevcInfo={4}，modes={5}",
                 [String(describing: displays.count), String(describing: displayTypes),
                  String(describing: displaySizes), String(describing: info["hevcInfo"] != nil),
                  String(describing: (info["modes"] as? [String: Any])?.keys.sorted() ?? [])]))
+            log(CWL("/info 主屏 viewAreas 诊断：{1}", [viewAreaSummaries.joined(separator: "; ")]))
             return RTSPResponse(body: try PropertyListSerialization.data(fromPropertyList: info, format: .binary, options: 0),
                                 contentType: "application/x-apple-binary-plist")
         case ("POST", "/auth-setup"):
