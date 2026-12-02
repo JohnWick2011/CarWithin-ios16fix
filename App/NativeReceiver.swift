@@ -532,6 +532,10 @@ final class NativeReceiver {
         var parser = RTSPParser()
         var authenticated = false
         var verifiedNoAuthReported = false
+        var encryptedReceiveCallbacks = 0
+        var encryptedReceiveBytes = 0
+        var decryptedControlBytes = 0
+        var encryptedControlRequests = 0
         // A peer may close its TCP write side in the same receive callback that
         // delivers the final RTSP request. Do not tear down the connection until
         // every response queued for that callback has completed sending.
@@ -565,13 +569,30 @@ final class NativeReceiver {
             do {
                 if let data, !data.isEmpty {
                     var input = data
+                    if state.cipher != nil {
+                        state.encryptedReceiveCallbacks += 1
+                        state.encryptedReceiveBytes += data.count
+                    }
                     while true {
                         let plaintext = try state.cipher?.receive(input) ?? input
-                        guard let request = try state.parser.append(plaintext, maximumRequests: 1).first else { break }
+                        if state.cipher != nil { state.decryptedControlBytes += plaintext.count }
+                        guard let request = try state.parser.append(plaintext, maximumRequests: 1).first else {
+                            if state.cipher != nil && !plaintext.isEmpty {
+                                self.log(CWL("加密控制数据已解密但尚未组成完整 RTSP 请求：明文 {1} 字节，解析缓存 {2} 字节",
+                                    [String(plaintext.count), String(state.parserBufferedCountForDiagnostics)]))
+                            }
+                            break
+                        }
+                        if state.cipher != nil { state.encryptedControlRequests += 1 }
                         self.log(CWL("{1} {2} [{3} 字节]", [String(describing: request.method), String(describing: request.target.prefix(100)), String(describing: request.body.count)]))
                         let response = try self.respond(request, state: state, configuration: configuration, identity: identity)
                         let encoded = response.encoded(for: request)
+                        let responseWasEncrypted = state.cipher != nil
                         let wire = try state.cipher?.encrypt(encoded) ?? encoded
+                        if responseWasEncrypted {
+                            self.log(CWL("加密控制响应已排队：{1} 字节（RTSP 明文 {2} 字节）",
+                                [String(wire.count), String(encoded.count)]))
+                        }
                         state.pendingResponseSends += 1
                         let responseTarget = request.target
                         let responseSequence = request.headers["cseq"] ?? "-"
@@ -605,6 +626,13 @@ final class NativeReceiver {
                         self.log(CWL("控制连接接收结束：{1}", [String(describing: error.localizedDescription)]))
                     } else {
                         self.log("控制连接收到 TCP EOF")
+                    }
+                    if state.cipher != nil {
+                        self.log(CWL("Pair-Verify 后连接结束诊断：加密输入回调 {1} 次、原始 {2} 字节、解密 {3} 字节、加密 RTSP 请求 {4} 个、auth-setup {5}、SETUP {6}",
+                            [String(state.encryptedReceiveCallbacks), String(state.encryptedReceiveBytes),
+                             String(state.decryptedControlBytes), String(state.encryptedControlRequests),
+                             state.authenticated ? CWL("已收到") : CWL("未收到"),
+                             state.media == nil ? CWL("未收到") : CWL("已收到")]))
                     }
                     if state.pendingResponseSends > 0 {
                         self.log(CWL("等待 {1} 个 RTSP 响应发送完成后再关闭控制连接",
