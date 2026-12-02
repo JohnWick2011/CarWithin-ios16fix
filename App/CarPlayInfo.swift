@@ -29,7 +29,13 @@ enum CarPlayInfo {
         let drawn = config.viewArea.rect(width: config.width, height: config.height)
         let area: [String: Any] = ["widthPixels": drawn.width, "heightPixels": drawn.height,
                                    "originXPixels": drawn.x, "originYPixels": drawn.y]
-        var view = area; var safe = area; safe["drawUIOutsideSafeArea"] = true; view["safeArea"] = safe
+        var view = area
+        var safe = area
+        safe["drawUIOutsideSafeArea"] = true
+        view["safeArea"] = safe
+        // Explicit single-area layout metadata for the main CarPlay display.
+        view["viewAreaStatusBarEdge"] = 0
+        view["viewAreaTransitionControl"] = false
         let widthPhysical = config.widthPhysicalMM
         let heightPhysical = max(1, Int((Double(widthPhysical) * Double(config.height) / Double(config.width)).rounded()))
         let display: [String: Any] = ["uuid": displayID, "type": 110, "maxFPS": sanitizedFPS(config.maxFPS),
@@ -38,7 +44,7 @@ enum CarPlayInfo {
             "features": displayFeatureHighFidelityTouch | displayFeatureKnobs, "primaryInputDevice": 1,
             // 0 = automatic; the live day/night state follows with setNightMode.
             "uiAppearanceMode": 0, "uiAppearanceSetting": 0, "mapAppearanceMode": 0, "mapAppearanceSetting": 0,
-            "viewAreas": [view], "initialViewArea": 0]
+            "viewAreas": [view], "initialViewArea": 0, "adjacentViewAreas": [Int]()]
         let resource: [String: Any] = ["resourceID": 1, "transferType": 1, "transferPriority": 100,
             "takeConstraint": 100, "borrowConstraint": 100, "unborrowConstraint": 100]
         var resources = [resource]
