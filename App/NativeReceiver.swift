@@ -824,7 +824,7 @@ final class NativeReceiver {
             log(CWL("Pair-Setup 状态 {1}，方法 {2}", [String(describing: fields[6]?.first ?? 0), String(describing: fields[0]?.first.map(String.init) ?? CWL("缺失"))]))
             let body = try setup.handle(request.body)
             if setup.complete { log(CWL("Pair-Setup 已完成，已保存通过验证的控制端")) }
-            return RTSPResponse(body: body, contentType: "application/pairing+tlv8")
+            return RTSPResponse(body: body, contentType: "application/octet-stream")
         case ("POST", "/pair-verify"):
             guard state.cipher == nil, let verify = state.verify else { throw ProtocolError.malformed(CWL("pair-verify 不可用")) }
             let responseBody = try verify.handle(request.body)
@@ -839,7 +839,7 @@ final class NativeReceiver {
             log(CWL("Pair-Verify M{1} 响应诊断：请求状态={2}，响应状态={3}，响应TLV={4}，CSeq={5}，HKP={6}，请求类型={7}，RTSP={8}",
                 [String(responseState), String(requestState), String(responseState), responseHex,
                  cseq, hkp, requestType, request.version]))
-            return RTSPResponse(body: responseBody, contentType: "application/pairing+tlv8")
+            return RTSPResponse(body: responseBody, contentType: "application/octet-stream")
         case ("GET", "/info"), ("POST", "/info"):
             let info = CarPlayInfo.build(configuration)
             let displays = info["displays"] as? [[String: Any]] ?? []
