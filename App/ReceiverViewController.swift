@@ -1887,6 +1887,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.sameDevice.start(configuration: live, identity: identity)
             }
             prepareExternalOutput(configuration: config)
+            if rotateAirPlayIdentityOnNextStart {
+                let reset = AirPlayCredentials.resetIdentity()
+                log(CWL(reset
+                    ? "已轮换 AirPlay 身份并清除旧控制器配对记录"
+                    : "AirPlay 身份清理未完全成功；将继续尝试启动"))
+                rotateAirPlayIdentityOnNextStart = false
+            }
             receiver.start(configuration: config, identity: identity, preferredViewer: primaryViewer)
             beginVehicleProjection()
             watchStartupAddress(address)
