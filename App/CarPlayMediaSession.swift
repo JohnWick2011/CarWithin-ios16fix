@@ -104,6 +104,7 @@ final class CarPlayMediaSession {
             let timingPort = (values["timingPort"] as? NSNumber)?.intValue ?? 0
             guard (0...65535).contains(timingPort) else { throw ProtocolError.malformed(CWL("时钟同步端口")) }
             timing = try MediaTiming(queue: queue, peerAddress: peerAddress, peerPort: UInt16(timingPort))
+            timing?.onLog = { [weak self] message in self?.onLog?(message) }
             let listener = try MediaTCPListener(queue: queue, peerAddress: peerAddress); eventListener = listener
             listener.onConnection = { [weak self, weak listener] connection in
                 guard let self else { return }
@@ -251,6 +252,7 @@ final class CarPlayMediaSession {
         connection.start()
         flushNightMode()
     }
+    var timingDiagnosticSummary: String { timing?.diagnosticSummary ?? "时钟同步尚未初始化" }
     var hasEventChannel: Bool { event != nil && eventCipher != nil }
     /// Full multitouch state: every slot is reported each time; missing slots report up.
     func touch(_ contacts: [CarPlayInfo.TouchContact]) {
