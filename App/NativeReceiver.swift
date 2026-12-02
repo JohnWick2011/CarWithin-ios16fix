@@ -316,8 +316,16 @@ final class NativeReceiver {
                 }
             }
             candidate.newConnectionHandler = { [weak self, weak candidate] connection in
-                guard let self, self.generation == generation, self.listener === candidate,
-                      self.connections.count < 8 else { connection.cancel(); return }
+                guard let self, self.generation == generation, self.listener === candidate else {
+                    connection.cancel(); return
+                }
+                guard self.connections.count < 8 else {
+                    self.log(CWL("拒绝新的 RTSP TCP 连接：当前连接数已达上限（8）；远端 {1}",
+                        [String(describing: connection.endpoint)]))
+                    connection.cancel(); return
+                }
+                self.log(CWL("RTSP TCP 已被监听器接受：远端 {1}",
+                    [String(describing: connection.endpoint)]))
                 let id = UUID(); self.connections[id] = connection
                 let state = SessionState(credentials: self.airPlayIdentity)
                 self.sessions[id] = state
@@ -330,6 +338,9 @@ final class NativeReceiver {
                         self.log(CWL("收到控制连接"))
                         DispatchQueue.main.async { [weak self] in self?.onControlConnected?() }
                         self.receive(connection, id: id, state: state, configuration: configuration, identity: identity)
+                    case .waiting(let error):
+                        self.log(CWL("RTSP TCP 连接等待网络条件（远端 {1}）：{2}",
+                            [String(describing: state.peerAddress), String(describing: error.localizedDescription)]))
                     case .failed(let error):
                         self.log(CWL("控制连接 TCP 失败（{1}）：{2}",
                             [String(describing: state.peerAddress), String(describing: error.localizedDescription)]))
