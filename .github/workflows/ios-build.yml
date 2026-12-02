@@ -1,0 +1,43 @@
+
+name: iOS Build
+
+on:
+  push:
+    branches:
+      - fix/ios16.5-pair-verify-auth-setup
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode Version
+        run: xcodebuild -version
+
+      - name: Generate Xcode Project
+        run: python3 Tools/generate_project.py
+
+      - name: Build iOS App
+        run: |
+          xcodebuild \
+            -project TDSCarKit.xcodeproj \
+            -scheme TDSCarKit \
+            -configuration Release \
+            -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO \
+            PRODUCT_BUNDLE_IDENTIFIER=com.hanlinzhou.SameDeviceCarPlayPoC \
+            -derivedDataPath build/source
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CarWithin-iOS-unsigned
+          path: build/source/Build/Products/Release-iphoneos/*.app
+          if-no-files-found: error
