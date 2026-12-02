@@ -117,8 +117,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// 0 = normal, 1 = 30 FPS, 2 = also at most 720p. Raised by CWL("自动重启") when a browser keeps hitching.
     private var lightLevel = 0
     private var restartingAutomatically = false
-    private var rotateAirPlayIdentityOnNextStart = false
-    private var identityRotatedForAuth = false
     private var pendingRestartReason: String?
     private let appearanceControl = ChoiceMenu(items: ReceiverConfiguration.Appearance.allCases.map(\.title))
     /// CarPlay keys under the inline video.
@@ -824,21 +822,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         receiver.onControlConnected = { [weak self] in self?.sameDevice.didConnectControl() }
         receiver.onVerifiedNoAuth = { [weak self] in
             guard let self, self.running, self.modeControl.selectedSegmentIndex == 1 else { return }
-            guard !self.identityRotatedForAuth else {
-                self.log(CWL("AirPlay 身份自动轮换后仍未进入 /auth-setup；请手动停止并重新启动 CarPlay"))
-                self.statusLabel.text = CWL("配对恢复未成功，请手动停止并重新启动 CarPlay。")
-                return
-            }
-            self.identityRotatedForAuth = true
-            self.rotateAirPlayIdentityOnNextStart = true
-            self.log(CWL("Pair-Verify 后未进入 /auth-setup，2 秒后轮换 AirPlay 身份并自动重启一次"))
-            self.restartingAutomatically = true
-            self.stop()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-                guard let self else { return }
-                if !self.running { self.toggleReceiver() }
-                self.restartingAutomatically = false
-            }
+            self.log(CWL("诊断提示：Pair-Verify 已通过但未收到 /auth-setup；不自动重启、不轮换身份，请保留现场日志"))
+            self.statusLabel.text = CWL("AirPlay 加密配对已通过，正在诊断后续认证请求；请暂勿重新配对。")
         }
         receiver.onVideo = { [weak self] data, codec in
             guard let self, self.running else { return }
@@ -1783,8 +1768,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if running || waitingForNetwork { stop(); return }
         if !restartingAutomatically {
             networkRestartCount = 0
-            identityRotatedForAuth = false
-            rotateAirPlayIdentityOnNextStart = false
         }
         clearStartupHint()
         updateCheckTask?.cancel()
@@ -1887,13 +1870,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.sameDevice.start(configuration: live, identity: identity)
             }
             prepareExternalOutput(configuration: config)
-            if rotateAirPlayIdentityOnNextStart {
-                let reset = AirPlayCredentials.resetIdentity()
-                log(CWL(reset
-                    ? "已轮换 AirPlay 身份并清除旧控制器配对记录"
-                    : "AirPlay 身份清理未完全成功；将继续尝试启动"))
-                rotateAirPlayIdentityOnNextStart = false
-            }
             receiver.start(configuration: config, identity: identity, preferredViewer: primaryViewer)
             beginVehicleProjection()
             watchStartupAddress(address)
