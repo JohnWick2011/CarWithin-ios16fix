@@ -492,6 +492,12 @@ final class NativeReceiver {
         var parser = RTSPParser()
         var authenticated = false
         var verifiedNoAuthReported = false
+        // A peer may close its TCP write side in the same receive callback that
+        // delivers the final RTSP request. Do not tear down the connection until
+        // every response queued for that callback has completed sending.
+        var pendingResponseSends = 0
+        var receiveCompleted = false
+        var receiveFinished = false
         var setup: PairSetup?
         var verify: PairVerify?
         var cipher: ControlCipher?
@@ -523,8 +529,23 @@ final class NativeReceiver {
                         let response = try self.respond(request, state: state, configuration: configuration, identity: identity)
                         let encoded = response.encoded(for: request)
                         let wire = try state.cipher?.encrypt(encoded) ?? encoded
+                        state.pendingResponseSends += 1
+                        let responseTarget = request.target
+                        let responseSequence = request.headers["cseq"] ?? "-"
                         connection.send(content: wire, completion: .contentProcessed { [weak self] error in
-                            if let error { self?.log(CWL("控制通道写入失败：{1}", [String(describing: error.localizedDescription)])); connection.cancel() }
+                            guard let self else { connection.cancel(); return }
+                            state.pendingResponseSends = max(0, state.pendingResponseSends - 1)
+                            if let error {
+                                self.log(CWL("RTSP 响应发送失败（{1}，CSeq {2}）：{3}",
+                                    [String(describing: responseTarget), String(describing: responseSequence),
+                                     String(describing: error.localizedDescription)]))
+                                state.receiveCompleted = true
+                                connection.cancel()
+                            } else {
+                                self.log(CWL("RTSP 响应发送完成（{1}，CSeq {2}）",
+                                    [String(describing: responseTarget), String(describing: responseSequence)]))
+                            }
+                            self.finishReceiveWhenDrained(connection, id: id, state: state)
                         })
                         input = Data()
                         if state.cipher == nil, let keys = state.verify?.keys {
@@ -536,16 +557,33 @@ final class NativeReceiver {
                     }
                 }
                 if complete || error != nil {
-                    self.finishReceive(connection, id: id, state: state)
+                    state.receiveCompleted = true
+                    if let error {
+                        self.log(CWL("控制连接接收结束：{1}", [String(describing: error.localizedDescription)]))
+                    } else {
+                        self.log("控制连接收到 TCP EOF")
+                    }
+                    if state.pendingResponseSends > 0 {
+                        self.log(CWL("等待 {1} 个 RTSP 响应发送完成后再关闭控制连接",
+                            [String(describing: state.pendingResponseSends)]))
+                    }
+                    self.finishReceiveWhenDrained(connection, id: id, state: state)
                 }
                 else { self.receive(connection, id: id, state: state, configuration: configuration, identity: identity) }
             } catch {
                 self.log(CWL("控制连接被拒绝：{1}", [String(describing: error)]))
-                self.finishReceive(connection, id: id, state: state)
+                state.receiveCompleted = true
+                self.finishReceiveWhenDrained(connection, id: id, state: state)
             }
         }
     }
+    private func finishReceiveWhenDrained(_ connection: NWConnection, id: UUID, state: SessionState) {
+        guard state.receiveCompleted, state.pendingResponseSends == 0, !state.receiveFinished else { return }
+        finishReceive(connection, id: id, state: state)
+    }
     private func finishReceive(_ connection: NWConnection, id: UUID, state: SessionState) {
+        guard !state.receiveFinished else { return }
+        state.receiveFinished = true
         reportVerifiedNoAuthIfNeeded(id: id, state: state)
         if usesKoveVideoLifecycle { closeMediaSession(id: id, state: state); connection.cancel() }
         else {
@@ -559,7 +597,7 @@ final class NativeReceiver {
         guard connections[id] != nil, state.cipher != nil,
               !state.authenticated, !state.verifiedNoAuthReported else { return }
         state.verifiedNoAuthReported = true
-        log(CWL("Pair-Verify 已通过，但连接结束前未收到 /auth-setup；准备恢复 AirPlay 配对身份"))
+        log(CWL("诊断：Pair-Verify 已通过，但连接结束前未收到 /auth-setup；保留现有 AirPlay 身份，不自动清除配对记录"))
         DispatchQueue.main.async { [weak self] in self?.onVerifiedNoAuth?() }
     }
     private func closeMediaSession(id: UUID, state: SessionState) {
