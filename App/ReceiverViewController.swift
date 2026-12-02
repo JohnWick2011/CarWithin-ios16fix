@@ -479,6 +479,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var displayedVideo = false
     private var identity: AccessoryIdentity?
     private var running = false
+    /// Prevent repeated AirPlay identity rotations if the peer still closes before /auth-setup.
+    private var identityRotatedForAuth = false
     private var checkingForUpdates = false
     private var updateCheckTask: Task<Void, Never>?
     private var updateTimer: Timer?
@@ -825,8 +827,25 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         receiver.onControlConnected = { [weak self] in self?.sameDevice.didConnectControl() }
         receiver.onVerifiedNoAuth = { [weak self] in
             guard let self, self.running, self.modeControl.selectedSegmentIndex == 1 else { return }
-            self.log(CWL("诊断提示：Pair-Verify 已通过但未收到 /auth-setup；不自动重启、不轮换身份，请保留现场日志"))
-            self.statusLabel.text = CWL("AirPlay 加密配对已通过，正在诊断后续认证请求；请暂勿重新配对。")
+            guard !self.identityRotatedForAuth else {
+                self.log(CWL("已更换过一次 AirPlay 接收端身份，iPhone 仍在 /auth-setup 前关闭连接；停止自动重试，请检查下一轮日志"))
+                self.statusLabel.text = CWL("AirPlay 身份重试后仍未完成授权，请查看连接日志。")
+                return
+            }
+            self.identityRotatedForAuth = true
+            self.log(CWL("Pair-Verify 已通过但未收到 /auth-setup；按参考实现更换 AirPlay 接收端 pi/pk，并清除旧控制端配对记录，保留 MFi 身份"))
+            self.stop()
+            let cleared = AirPlayCredentials.resetIdentity()
+            self.log(CWL("AirPlay 接收端身份重置：{1}；MFi 身份和 iAP2 配件标识不变", [cleared ? CWL("成功") : CWL("失败")]))
+            guard cleared else {
+                self.statusLabel.text = CWL("AirPlay 身份重置失败，请查看日志后手动重试。")
+                return
+            }
+            self.statusLabel.text = CWL("正在更换 AirPlay 身份并重新连接…")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                guard let self, !self.running else { return }
+                self.toggleReceiver()
+            }
         }
         receiver.onVideo = { [weak self] data, codec in
             guard let self, self.running else { return }
