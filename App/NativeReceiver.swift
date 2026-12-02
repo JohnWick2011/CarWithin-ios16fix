@@ -802,6 +802,15 @@ final class NativeReceiver {
             return RTSPResponse(body: try verify.handle(request.body), contentType: "application/pairing+tlv8")
         case ("GET", "/info"), ("POST", "/info"):
             let info = CarPlayInfo.build(configuration)
+            let displays = info["displays"] as? [[String: Any]] ?? []
+            let displayTypes = displays.compactMap { ($0["type"] as? NSNumber)?.intValue }
+            let displaySizes = displays.map { display in
+                "\((display["widthPixels"] as? NSNumber)?.intValue ?? 0)x\((display["heightPixels"] as? NSNumber)?.intValue ?? 0)"
+            }
+            log(CWL("响应 /info：显示器数量={1}，类型={2}，尺寸={3}，hevcInfo={4}，modes={5}",
+                [String(describing: displays.count), String(describing: displayTypes),
+                 String(describing: displaySizes), String(describing: info["hevcInfo"] != nil),
+                 String(describing: (info["modes"] as? [String: Any])?.keys.sorted() ?? [])]))
             return RTSPResponse(body: try PropertyListSerialization.data(fromPropertyList: info, format: .binary, options: 0),
                                 contentType: "application/x-apple-binary-plist")
         case ("POST", "/auth-setup"):
