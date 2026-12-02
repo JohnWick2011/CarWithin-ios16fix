@@ -87,6 +87,8 @@ final class NativeReceiver {
     // NetService must be published/stopped on a thread with a run loop (main).
     private var discoveryService: NetService?
     var onLog: ((String) -> Void)?
+    /// Fires only after the _airplay._tcp Bonjour record has actually been registered.
+    var onAirPlayServiceRegistered: (() -> Void)?
     var onListening: ((UInt16) -> Void)?
     var onControlConnected: (() -> Void)?
     var onVerifiedNoAuth: (() -> Void)?
@@ -296,7 +298,12 @@ final class NativeReceiver {
                     "flags": "0x4", "model": "TDSCarKit1,1", "srcvers": "509.11", "protovers": "1.1",
                     "pi": airPlayIdentity.identifier, "pk": airPlayIdentity.signingKey.publicKey.rawRepresentation.map { String(format: "%02x", $0) }.joined()]
                 candidate.service = NWListener.Service(name: configuration.name, type: "_airplay._tcp", txtRecord: NWTXTRecord(txt))
-                candidate.serviceRegistrationUpdateHandler = { [weak self] change in self?.log(CWL("Bonjour 注册状态：{1}", [String(describing: change)])) }
+                candidate.serviceRegistrationUpdateHandler = { [weak self] change in
+                    self?.log(CWL("Bonjour 注册状态：{1}", [String(describing: change)]))
+                    // Do not start iAP2 / answer 0x4301 until iOS can resolve the RTSP service.
+                    guard String(describing: change).lowercased().hasPrefix("add") else { return }
+                    DispatchQueue.main.async { [weak self] in self?.onAirPlayServiceRegistered?() }
+                }
             }
             listener = candidate
             candidate.stateUpdateHandler = { [weak self, weak candidate] state in
