@@ -587,6 +587,16 @@ final class NativeReceiver {
                         self.log(CWL("{1} {2} [{3} 字节]", [String(describing: request.method), String(describing: request.target.prefix(100)), String(describing: request.body.count)]))
                         let response = try self.respond(request, state: state, configuration: configuration, identity: identity)
                         let encoded = response.encoded(for: request)
+                        if request.target == "/pair-verify", response.body == Data([0x06, 0x01, 0x04]) {
+                            let headerEnd = encoded.range(of: Data("\r\n\r\n".utf8))?.upperBound ?? encoded.endIndex
+                            let responseHeaders = String(data: encoded.prefix(upTo: headerEnd), encoding: .utf8) ?? "<header decode failed>"
+                            let bodyHex = response.body.map { String(format: "%02x", $0) }.joined()
+                            log(CWL("Pair-Verify M4 实际发送内容：PD={1}，User-Agent={2}；响应头=[{3}]；响应体={4}",
+                                [request.headers["x-apple-pd"] ?? "absent",
+                                 request.headers["user-agent"] ?? "absent",
+                                 responseHeaders.replacingOccurrences(of: "\r\n", with: " | "),
+                                 bodyHex]))
+                        }
                         let responseWasEncrypted = state.cipher != nil
                         let wire = try state.cipher?.encrypt(encoded) ?? encoded
                         if responseWasEncrypted {
