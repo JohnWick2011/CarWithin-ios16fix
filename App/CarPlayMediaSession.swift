@@ -257,6 +257,12 @@ final class CarPlayMediaSession {
             self.event = nil; self.eventCipher = nil; self.onLog?(CWL("事件通道已关闭"))
         }
         connection.start()
+        // The event socket can arrive before /info and RECORD. Defer the initial appearance
+        // command until the RTSP session is active; sending it during early negotiation can
+        // provoke a transient 408 from the iPhone.
+        onLog?(CWL("事件通道已连接，初始外观命令等待 RECORD 后发送"))
+    }
+    func markRecordStarted() {
         flushNightMode()
     }
     var timingDiagnosticSummary: String { timing?.diagnosticSummary ?? "时钟同步尚未初始化" }
