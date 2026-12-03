@@ -17,13 +17,20 @@ enum CarPlayInfo {
     private static let displayFeatureHighFidelityTouch = 0x08
     static let defaultWidthPhysicalMM = 200
 
-    static func features(audio: Bool) -> UInt64 { audio ? 0x615653aee2 : 0x615653aee2 & ~UInt64(0x10004540a00) }
+    static func features(audio: Bool) -> UInt64 {
+        var value: UInt64 = audio ? 0x615653aee2 : 0x615653aee2 & ~UInt64(0x10004540a00)
+        if let forced = UserDefaults.standard.object(forKey: "cw.bit26") as? Bool {
+            value = forced ? (value | 0x4000_0000) : (value & ~UInt64(0x4000_0000))
+        }
+        return value
+    }
 
     /// Runtime codec override used by the bounded H.265 → H.264 recovery ladder.
     static func effectiveCodec(_ configured: VideoCodec) -> VideoCodec {
         UserDefaults.standard.string(forKey: "cw.codecOverride").flatMap(VideoCodec.init(rawValue:)) ?? configured
     }
     static var omitHEVCInfo: Bool { UserDefaults.standard.bool(forKey: "cw.omitHEVCInfo") }
+    static var fullSessionFeatures: Bool { UserDefaults.standard.bool(forKey: "cw.fullFeatures") }
     static var codecDegradeStage: Int {
         get { UserDefaults.standard.integer(forKey: "cw.codecDegradeStage") }
         set { UserDefaults.standard.set(newValue, forKey: "cw.codecDegradeStage") }
@@ -50,8 +57,6 @@ enum CarPlayInfo {
         safe["drawUIOutsideSafeArea"] = true
         view["safeArea"] = safe
         // Explicit single-area layout metadata for the main CarPlay display.
-        view["viewAreaStatusBarEdge"] = 0
-        view["viewAreaTransitionControl"] = false
         let widthPhysical = config.widthPhysicalMM
         let heightPhysical = max(1, Int((Double(widthPhysical) * Double(config.height) / Double(config.width)).rounded()))
         let display: [String: Any] = ["uuid": displayID, "type": 110, "maxFPS": sanitizedFPS(config.maxFPS),
@@ -60,7 +65,7 @@ enum CarPlayInfo {
             "features": displayFeatureHighFidelityTouch | displayFeatureKnobs, "primaryInputDevice": 1,
             // 0 = automatic; the live day/night state follows with setNightMode.
             "uiAppearanceMode": 0, "uiAppearanceSetting": 0, "mapAppearanceMode": 0, "mapAppearanceSetting": 0,
-            "viewAreas": [view], "initialViewArea": 0, "adjacentViewAreas": [Int]()]
+            "viewAreas": [view], "initialViewArea": 0]
         let resource: [String: Any] = ["resourceID": 1, "transferType": 1, "transferPriority": 100,
             "takeConstraint": 100, "borrowConstraint": 100, "unborrowConstraint": 100]
         var resources = [resource]
