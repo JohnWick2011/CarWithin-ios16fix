@@ -18,6 +18,8 @@ final class SameDeviceProbe {
     private var messageBytes = Data()
     private var requested = false
     private var controlConnected = false
+    private var availableNotificationCount = 0
+    private var diagnosticSessionID = UUID()
     private var expectsLocalControl = true
     // Preserve the verified iOS 16 flow: send 0x4301 immediately without waiting for Bonjour.
     private static let bypassBonjourStartGate = true
@@ -39,7 +41,11 @@ final class SameDeviceProbe {
     var controlWait: TimeInterval = 8
 
     func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, expectsLocalControl: Bool = true) {
-        stop(); active = true; self.identity = identity; self.configuration = configuration
+        stop(); active = true; diagnosticSessionID = UUID(); availableNotificationCount = 0
+        self.identity = identity; self.configuration = configuration
+        onLog?(CWL("iAP2 会话开始：诊断 ID {1}，设备 {2}，RTSP 目标 {3}:{4}",
+            [String(diagnosticSessionID.uuidString.prefix(8)), configuration.deviceID,
+             configuration.address, String(configuration.port)]))
         self.expectsLocalControl = expectsLocalControl
         let run = generation
         transport.onData = { [weak self] data in self?.receive(data) }
@@ -256,6 +262,9 @@ final class SameDeviceProbe {
             let rejected = message.parameters.map { String(format: "%04X:%@", $0.id, $0.value.prefix(32).map { String(format: "%02X", $0) }.joined()) }.joined(separator: ",")
             finish(CWL("iOS 拒绝了配件识别（0x1D03）：{1}", [String(describing: rejected)]))
         case 0x4300:
+            availableNotificationCount += 1
+            onLog?(CWL("CarPlay 可用通知 0x4300：本会话第 {1} 次，已请求={2}，控制 TCP 已连接={3}，Bonjour 已注册={4}",
+                [String(availableNotificationCount), String(requested), String(controlConnected), String(bonjourReady)]))
             guard authenticated, identified else { throw ProtocolError.malformed(CWL("认证或识别完成前收到 CarPlay 可用通知")) }
             for group in message.parameters {
                 let nested = try IAP2Parameter.parse(group.value)
