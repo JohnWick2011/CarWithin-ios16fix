@@ -40,7 +40,7 @@ enum BrowserReceiverPage {
 <style>
 :root{color-scheme:dark}*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#05070b;color:#fff;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
 main{position:relative;width:100%;height:100%}video,canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000;pointer-events:none}
-#touch{position:absolute;inset:0;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#testPreview{z-index:2;pointer-events:none}#touch{position:absolute;inset:0;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 #startPlayback{position:fixed;z-index:5;top:50%;left:50%;transform:translate(-50%,-50%);background:#0a84ff;font-size:17px;padding:12px 20px}
 #top{position:fixed;z-index:3;left:16px;right:16px;top:14px;left:max(16px,env(safe-area-inset-left));right:max(16px,env(safe-area-inset-right));top:max(14px,env(safe-area-inset-top));display:flex;justify-content:space-between;align-items:flex-start;gap:10px;pointer-events:none}
 .badge{padding:9px 13px;border-radius:14px;background:rgba(18,24,36,.82);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);font-size:14px}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#ff9f0a;margin-right:8px}.ok .dot{background:#30d158}.bad .dot{background:#ff453a}
@@ -54,9 +54,9 @@ main{position:relative;width:100%;height:100%}video,canvas{position:absolute;ins
 [hidden]{display:none!important}
 </style>
 </head>
-<body><main><video id="video" muted autoplay playsinline disablepictureinpicture disableremoteplayback></video><canvas id="view" hidden></canvas><canvas id="hold" hidden></canvas><div id="touch"></div></main>
+<body><main><video id="video" muted autoplay playsinline disablepictureinpicture disableremoteplayback></video><canvas id="view" hidden></canvas><canvas id="hold" hidden></canvas><canvas id="testPreview" hidden></canvas><div id="touch"></div></main>
 <div id="top"><div id="status" class="badge"><span class="dot"></span><span>正在连接 CarWithin…</span></div><div class="toolbar">
-  <div class="actions"><a id="fast" class="chip" hidden>配置 HTTPS</a><button id="statsButton">统计</button><button id="full">全屏</button></div>
+  <div class="actions"><a id="fast" class="chip" hidden>配置 HTTPS</a><button id="testPatternButton" type="button">测试画面</button><button id="statsButton">统计</button><button id="full">全屏</button></div>
   <button id="enableAudio" hidden>开启声音</button>
 </div></div>
 <div id="stats" class="badge" hidden></div>
@@ -78,7 +78,7 @@ main{position:relative;width:100%;height:100%}video,canvas{position:absolute;ins
 const PAGE_VERSION='\#(version)';
 const connectionProtocol=location.protocol==='https:'?'HTTPS':'HTTP';
 const $=s=>document.querySelector(s);
-const video=$('#video'),view=$('#view'),hold=$('#hold'),touchLayer=$('#touch'),statusEl=$('#status'),label=statusEl.querySelector('span:last-child'),statsEl=$('#stats'),fastLink=$('#fast');
+const video=$('#video'),view=$('#view'),hold=$('#hold'),testPreview=$('#testPreview'),testPatternButton=$('#testPatternButton'),touchLayer=$('#touch'),statusEl=$('#status'),label=statusEl.querySelector('span:last-child'),statsEl=$('#stats'),fastLink=$('#fast');
 const MS=(/iPhone|iPad|iPod/.test(navigator.userAgent)&&window.ManagedMediaSource)||window.MediaSource||window.ManagedMediaSource;
 const managedMSE=!!MS&&MS===window.ManagedMediaSource;
 const startPlayback=$('#startPlayback'),enableAudio=$('#enableAudio');
@@ -121,6 +121,50 @@ function report(type,text){send({type,text:String(text).slice(0,300)})}
 function askKey(reason){const now=performance.now();if(now-lastKeyRequest<1000)return;lastKeyRequest=now;send({type:'keyframe',reason})}
 function wake(){document.body.classList.remove('idle');clearTimeout(idleTimer);idleTimer=setTimeout(()=>{if(shown)document.body.classList.add('idle')},3000)}
 function holdFrame(){try{if(!useWebCodecs&&video.readyState>=2&&video.videoWidth){hold.width=video.videoWidth;hold.height=video.videoHeight;hold.getContext('2d').drawImage(video,0,0);hold.hidden=false}}catch(e){}}
+
+// ---------- local browser rendering test (does not emulate or inject a CarPlay stream) ----------
+let testPatternEnabled=false,testPatternTimer=0;
+function drawTestPattern(){
+ if(!testPatternEnabled)return;
+ const dpr=Math.min(2,window.devicePixelRatio||1),w=Math.max(320,innerWidth),h=Math.max(240,innerHeight);
+ testPreview.width=Math.round(w*dpr);testPreview.height=Math.round(h*dpr);
+ const g=testPreview.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);
+ g.fillStyle='#101923';g.fillRect(0,0,w,h);
+ // Navigation map background and subtle street grid.
+ g.fillStyle='#172b31';g.fillRect(0,0,w,h);
+ g.strokeStyle='#29434a';g.lineWidth=2;
+ for(let x=-h;x<w+h;x+=72){g.beginPath();g.moveTo(x,0);g.lineTo(x+h,h);g.stroke()}
+ for(let y=35;y<h;y+=64){g.beginPath();g.moveTo(0,y);g.lineTo(w,y+18);g.stroke()}
+ g.strokeStyle='#45636a';g.lineWidth=9;g.beginPath();g.moveTo(w*.04,h*.84);g.bezierCurveTo(w*.22,h*.62,w*.30,h*.70,w*.43,h*.47);g.bezierCurveTo(w*.58,h*.20,w*.72,h*.57,w*.96,h*.17);g.stroke();
+ g.strokeStyle='#f5c451';g.lineWidth=5;g.beginPath();g.moveTo(w*.04,h*.84);g.bezierCurveTo(w*.22,h*.62,w*.30,h*.70,w*.43,h*.47);g.bezierCurveTo(w*.58,h*.20,w*.72,h*.57,w*.96,h*.17);g.stroke();
+ // Top status strip.
+ g.fillStyle='rgba(5,10,16,.88)';g.fillRect(0,0,w,54);
+ g.fillStyle='#fff';g.font='600 17px -apple-system,BlinkMacSystemFont,sans-serif';g.fillText('CarWithin · 浏览器画面测试',22,34);
+ g.font='14px -apple-system,BlinkMacSystemFont,sans-serif';g.fillStyle='#a9bbc4';
+ const now=new Date();g.fillText(now.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}),w-94,33);
+ // Turn-by-turn card.
+ const cardW=Math.min(340,w*.42);g.fillStyle='rgba(12,22,31,.94)';roundRect(g,18,76,cardW,112,18);g.fill();
+ g.fillStyle='#30d5c8';g.font='bold 15px -apple-system,BlinkMacSystemFont,sans-serif';g.fillText('前方导航',38,105);
+ g.fillStyle='#fff';g.font='bold 25px -apple-system,BlinkMacSystemFont,sans-serif';g.fillText('向右转',38,139);
+ g.fillStyle='#b7c7ce';g.font='14px -apple-system,BlinkMacSystemFont,sans-serif';g.fillText('沿当前道路继续行驶',38,166);
+ // Current location marker.
+ g.fillStyle='#fff';g.beginPath();g.arc(w*.43,h*.47,12,0,Math.PI*2);g.fill();
+ g.fillStyle='#168bff';g.beginPath();g.arc(w*.43,h*.47,7,0,Math.PI*2);g.fill();
+ // Bottom information panel.
+ const bh=88;g.fillStyle='rgba(5,10,16,.94)';g.fillRect(0,h-bh,w,bh);
+ g.fillStyle='#fff';g.font='600 18px -apple-system,BlinkMacSystemFont,sans-serif';g.fillText('测试目的地',22,h-53);
+ g.fillStyle='#a9bbc4';g.font='14px -apple-system,BlinkMacSystemFont,sans-serif';g.fillText('本地图形 · 非真实 CarPlay 视频流',22,h-27);
+ g.fillStyle='#30d158';g.font='bold 16px -apple-system,BlinkMacSystemFont,sans-serif';g.textAlign='right';g.fillText('浏览器绘制正常',w-22,h-42);g.textAlign='left';
+}
+function roundRect(g,x,y,w,h,r){g.beginPath();g.moveTo(x+r,y);g.arcTo(x+w,y,x+w,y+h,r);g.arcTo(x+w,y+h,x,y+h,r);g.arcTo(x,y+h,x,y,r);g.arcTo(x,y,x+w,y,r);g.closePath()}
+function setTestPattern(enabled){
+ testPatternEnabled=enabled;testPreview.hidden=!enabled;
+ testPatternButton.textContent=enabled?'关闭测试画面':'测试画面';
+ if(enabled){drawTestPattern();clearInterval(testPatternTimer);testPatternTimer=setInterval(drawTestPattern,1000);setStatus('本地测试画面（不代表已收到 CarPlay 视频）','ok')}
+ else{clearInterval(testPatternTimer);testPatternTimer=0;setStatus(receiverReady?'已连接，等待 CarPlay 视频帧':'等待 CarPlay 视频流')}
+}
+testPatternButton.addEventListener('click',()=>setTestPattern(!testPatternEnabled));
+window.addEventListener('resize',()=>{if(testPatternEnabled)drawTestPattern()});
 
 // ---------- optional CarPlay audio ----------
 const AudioContextClass=window.AudioContext||window.webkitAudioContext;
