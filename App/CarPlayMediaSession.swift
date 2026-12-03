@@ -31,6 +31,8 @@ final class CarPlayMediaSession {
     private let hevc: Bool
     private var eventCipher: ControlCipher?
     private var eventParser = RTSPParser(allowResponses: true)
+    /// Commands awaiting an RTSP response on the encrypted event socket.
+    private var pendingEventCommands: [String: String] = [:]
     private var screen: ScreenStream?
     private var screenConnectionID: UInt64?
     private var cseq = 0
@@ -225,6 +227,7 @@ final class CarPlayMediaSession {
         event = connection
         old?.stop()
         eventParser = RTSPParser(allowResponses: true)
+        pendingEventCommands.removeAll()
         connection.reportsTerminalState = verifiedStreams != nil
         eventCipher = ControlCipher(readKey: PairVerify.derive(secret, salt: "Events-Salt", info: "Events-Read-Encryption-Key"),
             writeKey: PairVerify.derive(secret, salt: "Events-Salt", info: "Events-Write-Encryption-Key"))
@@ -233,9 +236,16 @@ final class CarPlayMediaSession {
             guard let self, let connection, self.event === connection, let cipher = self.eventCipher else { return }
             for request in try self.eventParser.append(cipher.receive(bytes)) {
                 if request.method.hasPrefix("RTSP/") || request.method.hasPrefix("HTTP/") {
+                    let sequence = request.headers["cseq"]
+                    let matchedLabel = sequence.flatMap { self.pendingEventCommands.removeValue(forKey: $0) }
                     if request.target != "200" {
-                        self.onLog?(CWL("iPhone 拒绝了事件命令（状态 {1}，CSeq {2}）",
-                                        [String(describing: request.target), String(describing: request.headers["cseq"] ?? "?")]))
+                        let pending = self.pendingEventCommands.keys.sorted {
+                            (Int($0) ?? Int.max) < (Int($1) ?? Int.max)
+                        }.compactMap { key in self.pendingEventCommands[key].map { "\\(key):\\($0)" } }
+                        self.onLog?(CWL("事件通道收到 iPhone RTSP 响应：状态={1}，CSeq={2}，对应命令={3}，其他待确认={4}",
+                            [String(describing: request.target), String(describing: sequence ?? "?"),
+                             String(describing: matchedLabel ?? "未能关联"),
+                             String(describing: pending.isEmpty ? "无" : pending.joined(separator: ", "))]))
                     }
                     continue
                 }
