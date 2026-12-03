@@ -6,6 +6,7 @@ on:
     branches:
       - fix/ios16.5-pair-verify-auth-setup
       - fix/wifi-name-detection-38045e3
+      - fix/keychain-access-34018-38045e3
   workflow_dispatch:
 
 jobs:
