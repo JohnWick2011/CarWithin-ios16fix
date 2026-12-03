@@ -8,6 +8,7 @@ on:
       - fix/wifi-name-detection-38045e3
       - fix/keychain-access-34018-38045e3
       - feat/auto-start-carplay-on-wifi-20261204
+      - feat/auto-start-wifi-preset-guard-20261204
   workflow_dispatch:
 
 jobs:
