@@ -45,8 +45,8 @@ final class TestPatternVideoSource {
             self.session = created
             VTSessionSetProperty(created, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
             VTSessionSetProperty(created, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
-            VTSessionSetProperty(created, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: self.fps as CFNumber)
-            VTSessionSetProperty(created, key: kVTCompressionPropertyKey_AverageBitRate, value: 1_200_000 as CFNumber)
+            VTSessionSetProperty(created, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: NSNumber(value: self.fps))
+            VTSessionSetProperty(created, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: 1_200_000))
             VTSessionSetProperty(created, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: self.fps as CFNumber)
             let prepare = VTCompressionSessionPrepareToEncodeFrames(created)
             guard prepare == noErr else {
@@ -149,21 +149,19 @@ final class TestPatternVideoSource {
         drawPattern(in: pixelBuffer, frame: frameNumber)
         let pts = CMTime(value: frameNumber, timescale: Int32(fps))
         frameNumber += 1
-        let flags = VTEncodeInfoFlags()
         let status = VTCompressionSessionEncodeFrame(session, imageBuffer: pixelBuffer,
             presentationTimeStamp: pts, duration: CMTime(value: 1, timescale: Int32(fps)),
             frameProperties: nil, sourceFrameRefcon: nil, infoFlagsOut: nil)
         if status != noErr { AppLog.shared.append("H.264 测试帧编码失败：\(status)") }
-        _ = flags
     }
 
     private func drawPattern(in pixelBuffer: CVPixelBuffer, frame: Int64) {
         guard CVPixelBufferLockBaseAddress(pixelBuffer, []) == kCVReturnSuccess,
               let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return }
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
-        let stride = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
         guard let context = CGContext(data: base, width: width, height: height, bitsPerComponent: 8,
-            bytesPerRow: stride, space: CGColorSpaceCreateDeviceRGB(),
+            bytesPerRow: bytesPerRow, space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return }
         let w = CGFloat(width), h = CGFloat(height)
         context.setFillColor(CGColor(red: 0.035, green: 0.075, blue: 0.105, alpha: 1))
