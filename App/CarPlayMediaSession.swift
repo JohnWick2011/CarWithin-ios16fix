@@ -241,7 +241,7 @@ final class CarPlayMediaSession {
                     if request.target != "200" {
                         let pending = self.pendingEventCommands.keys.sorted {
                             (Int($0) ?? Int.max) < (Int($1) ?? Int.max)
-                        }.compactMap { key in self.pendingEventCommands[key].map { "\\(key):\\($0)" } }
+                        }.compactMap { key in self.pendingEventCommands[key].map { "\(key):\($0)" } }
                         self.onLog?(CWL("事件通道收到 iPhone RTSP 响应：状态={1}，CSeq={2}，对应命令={3}，其他待确认={4}",
                             [String(describing: request.target), String(describing: sequence ?? "?"),
                              String(describing: matchedLabel ?? "未能关联"),
@@ -303,6 +303,11 @@ final class CarPlayMediaSession {
             let body = try PropertyListSerialization.data(fromPropertyList: command, format: .binary, options: 0)
             cseq += 1
             let header = "POST /command RTSP/1.0\r\nContent-Type: application/x-apple-binary-plist\r\nContent-Length: \(body.count)\r\nCSeq: \(cseq)\r\n\r\n"
+            pendingEventCommands[String(cseq)] = label
+            if pendingEventCommands.count > 32 {
+                let oldest = pendingEventCommands.keys.sorted { (Int($0) ?? 0) < (Int($1) ?? 0) }
+                for key in oldest.prefix(pendingEventCommands.count - 32) { pendingEventCommands.removeValue(forKey: key) }
+            }
             try event.send(eventCipher.encrypt(Data(header.utf8) + body))
             return true
         } catch {
