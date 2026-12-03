@@ -91,6 +91,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var networkStartupTask: Task<Void, Never>?
     private var waitingForNetwork = false
     private var networkRestartCount = 0
+    /// Reference recovery ladder: at most three attempts after a silent start/TEARDOWN.
+    private var sameDeviceAttempts = 0
+    private var silentRestarts = 0
+    private var liveControlPort: UInt16?
+    private var networkSelfTest: NetworkSelfTest?
     private var localStartupID: UUID?
     private let aspectRatioControl = ChoiceMenu(items: [CWL("预设比例")] + ReceiverConfiguration.aspectRatios.map(\.title))
     private let resolutionControl = ChoiceMenu(items: ReceiverConfiguration.resolutions.map { "\($0.label)（\($0.width)×\($0.height)）" })
@@ -535,6 +540,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        MainThreadWatchdog.shared.start()
         title = "CarWithin"
         navigationItem.largeTitleDisplayMode = .never
         view.backgroundColor = .systemGroupedBackground
@@ -824,7 +830,33 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             stack.widthAnchor.constraint(lessThanOrEqualToConstant: 720)
         ])
         receiver.onLog = { [weak self] in self?.log($0) }; bluetooth.onLog = { [weak self] in self?.log($0) }
-        receiver.onControlConnected = { [weak self] in self?.sameDevice.didConnectControl() }
+        receiver.onControlConnected = { [weak self] in
+            guard let self else { return }
+            self.sameDeviceAttempts = 0
+            self.sameDevice.firstSendIncludesWiFi = true
+            self.sameDevice.didConnectControl()
+        }
+        sameDevice.onControlWaitTimedOut = { [weak self] message in
+            guard let self, self.running, self.modeControl.selectedSegmentIndex == 1 else { return }
+            guard self.sameDeviceAttempts < 3 else {
+                self.log(CWL("控制连接连续失败 {1} 次，停止自动重试；请关闭再打开 Wi-Fi 后重试", [String(self.sameDeviceAttempts)]))
+                self.statusLabel.text = CWL("CarPlay 控制连接未建立，请重新启动 Wi-Fi 后重试")
+                return
+            }
+            self.sameDeviceAttempts += 1
+            let rotated = ReceiverConfiguration.freshDeviceID()
+            ReceiverConfiguration.adoptDeviceID(rotated)
+            self.sameDevice.firstSendIncludesWiFi = false
+            self.log(CWL("{1} 自动重试第 {2}/3 次：更换配件标识并省略 0x4301 Wi-Fi 参数组（{3}）",
+                         [message, String(self.sameDeviceAttempts), rotated]))
+            self.stop()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                guard let self, !self.running else { return }
+                self.restartingAutomatically = true
+                self.toggleReceiver()
+                self.restartingAutomatically = false
+            }
+        }
         receiver.onVerifiedNoAuth = { [weak self] in
             guard let self, self.running, self.modeControl.selectedSegmentIndex == 1 else { return }
             guard !self.identityRotatedForAuth else {
@@ -1798,6 +1830,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if running || waitingForNetwork { stop(); return }
         if !restartingAutomatically {
             networkRestartCount = 0
+            sameDeviceAttempts = 0
+            silentRestarts = 0
+            sameDevice.firstSendIncludesWiFi = true
+            CarPlayInfo.resetRuntimeOverrides()
         }
         clearStartupHint()
         updateCheckTask?.cancel()
@@ -1876,7 +1912,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 revealSettings(); statusLabel.text = error.localizedDescription; return
             }
             liveDisplay = DisplayPlan(width: config.width, height: config.height, fps: config.maxFPS,
-                                      codec: config.videoCodec, iconWidthMM: config.widthPhysicalMM)
+                                      codec: CarPlayInfo.effectiveCodec(config.videoCodec), iconWidthMM: config.widthPhysicalMM)
             updateVideoAspect()
             guard saveSettings(config) else { stopVehicleProjection(); return }
             sessionHasVehicleButton = CarPlayInfo.vehicleButtonSize(in: config) != nil
@@ -1895,9 +1931,49 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             localStartupID = startupID
             airPlayServiceRegistered = false
             pendingAccessoryStart = nil
+            silentRestarts = 0
+            receiver.onControlSilent = { [weak self] in
+                guard let self, self.running, self.localStartupID == startupID else { return }
+                guard self.silentRestarts < 2 else {
+                    self.log(CWL("控制面静默后已自动重建 2 次，停止继续重试"))
+                    return
+                }
+                self.silentRestarts += 1
+                self.restartCarPlay(reason: CWL("iPhone 控制面静默，自动重建第 {1}/2 次", [String(self.silentRestarts)]))
+            }
+            receiver.onSessionTornDown = { [weak self] in
+                guard let self, self.running, self.localStartupID == startupID else { return }
+                let codec = CarPlayInfo.effectiveCodec(config.videoCodec)
+                let stage = CarPlayInfo.codecDegradeStage
+                let reason: String
+                if codec == .h265 && stage == 0 {
+                    CarPlayInfo.codecDegradeStage = 1
+                    UserDefaults.standard.set(true, forKey: "cw.omitHEVCInfo")
+                    reason = CWL("H.265 第 1 级降级：/info 暂不声明 hevcInfo")
+                } else if codec == .h265 && stage <= 1 {
+                    CarPlayInfo.codecDegradeStage = 2
+                    UserDefaults.standard.removeObject(forKey: "cw.omitHEVCInfo")
+                    UserDefaults.standard.set(VideoCodec.h264.rawValue, forKey: "cw.codecOverride")
+                    reason = CWL("H.265 第 2 级降级：回落 H.264")
+                } else {
+                    guard self.sameDeviceAttempts < 3 else {
+                        self.log(CWL("会话已连续被拆 {1} 次，不再自动重连", [String(self.sameDeviceAttempts)]))
+                        return
+                    }
+                    reason = CWL("保持当前编码参数重试")
+                }
+                guard self.sameDeviceAttempts < 3 else {
+                    self.log(CWL("会话自动重试已达到 3 次上限：{1}", [reason]))
+                    return
+                }
+                self.sameDeviceAttempts += 1
+                self.restartCarPlay(reason: CWL("iPhone 拆除媒体会话，自动重连第 {1}/3 次：{2}",
+                                                [String(self.sameDeviceAttempts), reason]))
+            }
             receiver.onListening = { [weak self] port in
                 guard let self, self.running, self.localStartupID == startupID else { return }
                 var live = config; live.port = port
+                self.liveControlPort = port
                 self.controlBrowser.start()
                 let beginAccessory = { [weak self] in
                     guard let self, self.running, self.localStartupID == startupID else { return }
@@ -1914,6 +1990,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
             prepareExternalOutput(configuration: config)
             receiver.start(configuration: config, identity: identity, preferredViewer: primaryViewer)
+            networkSelfTest = NetworkSelfTest { [weak self] message in
+                self?.log(message)
+                self?.networkSelfTest = nil
+            }
+            networkSelfTest?.start(address: config.address)
             beginVehicleProjection()
             watchStartupAddress(address)
             return
