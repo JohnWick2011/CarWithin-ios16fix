@@ -6,6 +6,7 @@ import CoreGraphics
 final class NativeReceiver {
     private let queue = DispatchQueue(label: "TDSCarKit.receiver")
     private var listener: NWListener?
+    private var listenerDiagnosticID = UUID()
     private var pathMonitor: NWPathMonitor?
     private var connections: [UUID: NWConnection] = [:]
     // Independent control-plane watchdog: distinguishes a silent iPhone from a blocked RTSP queue.
@@ -304,6 +305,10 @@ final class NativeReceiver {
         pathMonitor = monitor
         monitor.start(queue: queue)
         do {
+            let listenerID = UUID()
+            listenerDiagnosticID = listenerID
+            log(CWL("RTSP 监听器创建：诊断 ID {1}，目标端口 {2}，接收代次 {3}",
+                [String(listenerID.uuidString.prefix(8)), port.map(String.init) ?? "自动分配", String(generation.uuidString.prefix(8))]))
             let candidate = try NWListener(using: .tcp, on: port.flatMap(NWEndpoint.Port.init(rawValue:)) ?? .any)
             if let airPlayIdentity {
                 let features = CarPlayInfo.features(audio: configuration.audioEnabled)
@@ -359,9 +364,11 @@ final class NativeReceiver {
                         [String(describing: connection.endpoint)]))
                     connection.cancel(); return
                 }
-                self.log(CWL("RTSP TCP 已被监听器接受：远端 {1}",
-                    [String(describing: connection.endpoint)]))
+                let acceptedAt = ProcessInfo.processInfo.systemUptime
                 let id = UUID(); self.connections[id] = connection
+                self.log(CWL("RTSP TCP 已被监听器接受：监听器 {1}，连接 {2}，远端 {3}，当前连接数 {4}",
+                    [String(listenerID.uuidString.prefix(8)), String(id.uuidString.prefix(8)),
+                     String(describing: connection.endpoint), String(self.connections.count)]))
                 let state = SessionState(credentials: self.airPlayIdentity)
                 self.sessions[id] = state
                 if case .hostPort(let host, _) = connection.endpoint { state.peerAddress = "\(host)" }
@@ -370,24 +377,30 @@ final class NativeReceiver {
                     guard !self.usesKoveVideoLifecycle || (self.connections[id] === connection && self.sessions[id] === state) else { return }
                     switch update {
                     case .ready:
-                        self.log(CWL("收到控制连接"))
+                        let elapsed = (ProcessInfo.processInfo.systemUptime - acceptedAt) * 1000
+                        self.log(CWL("RTSP 控制 TCP 已就绪：监听器 {1}，连接 {2}，远端 {3}，接受后耗时 {4} ms",
+                            [String(listenerID.uuidString.prefix(8)), String(id.uuidString.prefix(8)),
+                             String(describing: state.peerAddress), String(Int(elapsed))]))
                         state.countedInWatchdog = true
                         self.markControlOpened()
                         RTSPTrace.shared.beginSession(state.peerAddress.isEmpty ? "未知来源" : state.peerAddress)
                         DispatchQueue.main.async { [weak self] in self?.onControlConnected?() }
                         self.receive(connection, id: id, state: state, configuration: configuration, identity: identity)
                     case .waiting(let error):
-                        self.log(CWL("RTSP TCP 连接等待网络条件（远端 {1}）：{2}",
-                            [String(describing: state.peerAddress), String(describing: error.localizedDescription)]))
+                        self.log(CWL("RTSP TCP 连接等待网络条件：监听器 {1}，连接 {2}，远端 {3}：{4}",
+                            [String(listenerID.uuidString.prefix(8)), String(id.uuidString.prefix(8)),
+                             String(describing: state.peerAddress), String(describing: error.localizedDescription)]))
                     case .failed(let error):
-                        self.log(CWL("控制连接 TCP 失败（{1}）：{2}",
-                            [String(describing: state.peerAddress), String(describing: error.localizedDescription)]))
+                        self.log(CWL("RTSP 控制 TCP 失败：监听器 {1}，连接 {2}，远端 {3}：{4}",
+                            [String(listenerID.uuidString.prefix(8)), String(id.uuidString.prefix(8)),
+                             String(describing: state.peerAddress), String(describing: error.localizedDescription)]))
                         self.releaseControl(state)
                         self.reportVerifiedNoAuthIfNeeded(id: id, state: state)
                         if self.usesKoveVideoLifecycle { self.closeMediaSession(id: id, state: state) }
                         else { state.media?.stop(); self.sessions.removeValue(forKey: id); self.connections.removeValue(forKey: id) }
                     case .cancelled:
-                        self.log(CWL("控制连接 TCP 已关闭（{1}）", [String(describing: state.peerAddress)]))
+                        self.log(CWL("RTSP 控制 TCP 已关闭：监听器 {1}，连接 {2}，远端 {3}",
+                            [String(listenerID.uuidString.prefix(8)), String(id.uuidString.prefix(8)), String(describing: state.peerAddress)]))
                         self.releaseControl(state)
                         self.reportVerifiedNoAuthIfNeeded(id: id, state: state)
                         if self.usesKoveVideoLifecycle { self.closeMediaSession(id: id, state: state) }
@@ -517,6 +530,10 @@ final class NativeReceiver {
         (try? AnnexB.units(in: accessUnit))?.contains { codec.isRandomAccess($0) } ?? false
     }
     private func stopOnQueue() {
+        if listener != nil || !connections.isEmpty {
+            log(CWL("停止 RTSP 网络服务：监听器 {1}，活动 TCP 连接 {2}，RTSP 会话 {3}",
+                [String(listenerDiagnosticID.uuidString.prefix(8)), String(connections.count), String(sessions.count)]))
+        }
         DispatchQueue.main.async { [weak self] in self?.discoveryService?.stop(); self?.discoveryService = nil }
         generation = UUID(); listener?.cancel(); listener = nil
         pathMonitor?.cancel(); pathMonitor = nil
