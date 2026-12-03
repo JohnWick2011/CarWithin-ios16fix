@@ -122,49 +122,19 @@ function askKey(reason){const now=performance.now();if(now-lastKeyRequest<1000)r
 function wake(){document.body.classList.remove('idle');clearTimeout(idleTimer);idleTimer=setTimeout(()=>{if(shown)document.body.classList.add('idle')},3000)}
 function holdFrame(){try{if(!useWebCodecs&&video.readyState>=2&&video.videoWidth){hold.width=video.videoWidth;hold.height=video.videoHeight;hold.getContext('2d').drawImage(video,0,0);hold.hidden=false}}catch(e){}}
 
-// ---------- local browser rendering test (does not emulate or inject a CarPlay stream) ----------
-let testPatternEnabled=false,testPatternTimer=0;
-function drawTestPattern(){
- if(!testPatternEnabled)return;
- const dpr=Math.min(2,window.devicePixelRatio||1),w=Math.max(320,innerWidth),h=Math.max(240,innerHeight);
- testPreview.width=Math.round(w*dpr);testPreview.height=Math.round(h*dpr);
- const g=testPreview.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);
- g.fillStyle='#101923';g.fillRect(0,0,w,h);
- // Navigation map background and subtle street grid.
- g.fillStyle='#172b31';g.fillRect(0,0,w,h);
- g.strokeStyle='#29434a';g.lineWidth=2;
- for(let x=-h;x<w+h;x+=72){g.beginPath();g.moveTo(x,0);g.lineTo(x+h,h);g.stroke()}
- for(let y=35;y<h;y+=64){g.beginPath();g.moveTo(0,y);g.lineTo(w,y+18);g.stroke()}
- g.strokeStyle='#45636a';g.lineWidth=9;g.beginPath();g.moveTo(w*.04,h*.84);g.bezierCurveTo(w*.22,h*.62,w*.30,h*.70,w*.43,h*.47);g.bezierCurveTo(w*.58,h*.20,w*.72,h*.57,w*.96,h*.17);g.stroke();
- g.strokeStyle='#f5c451';g.lineWidth=5;g.beginPath();g.moveTo(w*.04,h*.84);g.bezierCurveTo(w*.22,h*.62,w*.30,h*.70,w*.43,h*.47);g.bezierCurveTo(w*.58,h*.20,w*.72,h*.57,w*.96,h*.17);g.stroke();
- // Top status strip.
- g.fillStyle='rgba(5,10,16,.88)';g.fillRect(0,0,w,54);
- g.fillStyle='#fff';g.font='600 17px -apple-system,BlinkMacSystemFont,sans-serif';g.fillText('CarWithin · 浏览器画面测试',22,34);
- g.font='14px -apple-system,BlinkMacSystemFont,sans-serif';g.fillStyle='#a9bbc4';
- const now=new Date();g.fillText(now.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}),w-94,33);
- // Turn-by-turn card.
- const cardW=Math.min(340,w*.42);g.fillStyle='rgba(12,22,31,.94)';roundRect(g,18,76,cardW,112,18);g.fill();
- g.fillStyle='#30d5c8';g.font='bold 15px -apple-system,BlinkMacSystemFont,sans-serif';g.fillText('前方导航',38,105);
- g.fillStyle='#fff';g.font='bold 25px -apple-system,BlinkMacSystemFont,sans-serif';g.fillText('向右转',38,139);
- g.fillStyle='#b7c7ce';g.font='14px -apple-system,BlinkMacSystemFont,sans-serif';g.fillText('沿当前道路继续行驶',38,166);
- // Current location marker.
- g.fillStyle='#fff';g.beginPath();g.arc(w*.43,h*.47,12,0,Math.PI*2);g.fill();
- g.fillStyle='#168bff';g.beginPath();g.arc(w*.43,h*.47,7,0,Math.PI*2);g.fill();
- // Bottom information panel.
- const bh=88;g.fillStyle='rgba(5,10,16,.94)';g.fillRect(0,h-bh,w,bh);
- g.fillStyle='#fff';g.font='600 18px -apple-system,BlinkMacSystemFont,sans-serif';g.fillText('测试目的地',22,h-53);
- g.fillStyle='#a9bbc4';g.font='14px -apple-system,BlinkMacSystemFont,sans-serif';g.fillText('本地图形 · 非真实 CarPlay 视频流',22,h-27);
- g.fillStyle='#30d158';g.font='bold 16px -apple-system,BlinkMacSystemFont,sans-serif';g.textAlign='right';g.fillText('浏览器绘制正常',w-22,h-42);g.textAlign='left';
-}
-function roundRect(g,x,y,w,h,r){g.beginPath();g.moveTo(x+r,y);g.arcTo(x+w,y,x+w,y+h,r);g.arcTo(x+w,y+h,x,y+h,r);g.arcTo(x,y+h,x,y,r);g.arcTo(x,y,x+w,y,r);g.closePath()}
-function setTestPattern(enabled){
- testPatternEnabled=enabled;testPreview.hidden=!enabled;
- testPatternButton.textContent=enabled?'关闭测试画面':'测试画面';
- if(enabled){drawTestPattern();clearInterval(testPatternTimer);testPatternTimer=setInterval(drawTestPattern,1000);setStatus('本地测试画面（不代表已收到 CarPlay 视频）','ok')}
- else{clearInterval(testPatternTimer);testPatternTimer=0;setStatus(receiverReady?'已连接，等待 CarPlay 视频帧':'等待 CarPlay 视频流')}
+// ---------- iPhone H.264 test stream (uses the real WebSocket video pipeline) ----------
+let testPatternEnabled=false;
+async function setTestPattern(enabled){
+ try{
+  const response=await fetch('/test-pattern?enabled='+(enabled?'1':'0'),{cache:'no-store'});
+  if(!response.ok)throw new Error('HTTP '+response.status);
+  await response.text();
+  testPatternEnabled=enabled;
+  testPatternButton.textContent=enabled?'关闭测试画面':'测试画面';
+  setStatus(enabled?'iPhone H.264 测试源已启动，正在等待视频帧':'测试源已关闭，等待 CarPlay 视频流','ok');
+ }catch(error){setStatus('测试源请求失败：'+(error&&error.message?error.message:String(error)),'bad')}
 }
 testPatternButton.addEventListener('click',()=>setTestPattern(!testPatternEnabled));
-window.addEventListener('resize',()=>{if(testPatternEnabled)drawTestPattern()});
 
 // ---------- optional CarPlay audio ----------
 const AudioContextClass=window.AudioContext||window.webkitAudioContext;
