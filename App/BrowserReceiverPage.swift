@@ -40,7 +40,7 @@ enum BrowserReceiverPage {
 <style>
 :root{color-scheme:dark}*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#05070b;color:#fff;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
 main{position:relative;width:100%;height:100%}video,canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000;pointer-events:none}
-#testPreview{z-index:2;pointer-events:none}#touch{position:absolute;inset:0;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#touch{position:absolute;inset:0;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 #startPlayback{position:fixed;z-index:5;top:50%;left:50%;transform:translate(-50%,-50%);background:#0a84ff;font-size:17px;padding:12px 20px}
 #top{position:fixed;z-index:3;left:16px;right:16px;top:14px;left:max(16px,env(safe-area-inset-left));right:max(16px,env(safe-area-inset-right));top:max(14px,env(safe-area-inset-top));display:flex;justify-content:space-between;align-items:flex-start;gap:10px;pointer-events:none}
 .badge{padding:9px 13px;border-radius:14px;background:rgba(18,24,36,.82);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);font-size:14px}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#ff9f0a;margin-right:8px}.ok .dot{background:#30d158}.bad .dot{background:#ff453a}
@@ -54,9 +54,9 @@ main{position:relative;width:100%;height:100%}video,canvas{position:absolute;ins
 [hidden]{display:none!important}
 </style>
 </head>
-<body><main><video id="video" muted autoplay playsinline disablepictureinpicture disableremoteplayback></video><canvas id="view" hidden></canvas><canvas id="hold" hidden></canvas><canvas id="testPreview" hidden></canvas><div id="touch"></div></main>
+<body><main><video id="video" muted autoplay playsinline disablepictureinpicture disableremoteplayback></video><canvas id="view" hidden></canvas><canvas id="hold" hidden></canvas><div id="touch"></div></main>
 <div id="top"><div id="status" class="badge"><span class="dot"></span><span>正在连接 CarWithin…</span></div><div class="toolbar">
-  <div class="actions"><a id="fast" class="chip" hidden>配置 HTTPS</a><button id="testPatternButton" type="button">测试画面</button><button id="statsButton">统计</button><button id="full">全屏</button></div>
+  <div class="actions"><a id="fast" class="chip" hidden>配置 HTTPS</a><button id="statsButton">统计</button><button id="full">全屏</button></div>
   <button id="enableAudio" hidden>开启声音</button>
 </div></div>
 <div id="stats" class="badge" hidden></div>
@@ -78,7 +78,7 @@ main{position:relative;width:100%;height:100%}video,canvas{position:absolute;ins
 const PAGE_VERSION='\#(version)';
 const connectionProtocol=location.protocol==='https:'?'HTTPS':'HTTP';
 const $=s=>document.querySelector(s);
-const video=$('#video'),view=$('#view'),hold=$('#hold'),testPreview=$('#testPreview'),testPatternButton=$('#testPatternButton'),touchLayer=$('#touch'),statusEl=$('#status'),label=statusEl.querySelector('span:last-child'),statsEl=$('#stats'),fastLink=$('#fast');
+const video=$('#video'),view=$('#view'),hold=$('#hold'),touchLayer=$('#touch'),statusEl=$('#status'),label=statusEl.querySelector('span:last-child'),statsEl=$('#stats'),fastLink=$('#fast');
 const MS=(/iPhone|iPad|iPod/.test(navigator.userAgent)&&window.ManagedMediaSource)||window.MediaSource||window.ManagedMediaSource;
 const managedMSE=!!MS&&MS===window.ManagedMediaSource;
 const startPlayback=$('#startPlayback'),enableAudio=$('#enableAudio');
@@ -121,20 +121,6 @@ function report(type,text){send({type,text:String(text).slice(0,300)})}
 function askKey(reason){const now=performance.now();if(now-lastKeyRequest<1000)return;lastKeyRequest=now;send({type:'keyframe',reason})}
 function wake(){document.body.classList.remove('idle');clearTimeout(idleTimer);idleTimer=setTimeout(()=>{if(shown)document.body.classList.add('idle')},3000)}
 function holdFrame(){try{if(!useWebCodecs&&video.readyState>=2&&video.videoWidth){hold.width=video.videoWidth;hold.height=video.videoHeight;hold.getContext('2d').drawImage(video,0,0);hold.hidden=false}}catch(e){}}
-
-// ---------- iPhone H.264 test stream (uses the real WebSocket video pipeline) ----------
-let testPatternEnabled=false;
-async function setTestPattern(enabled){
- try{
-  const response=await fetch('/test-pattern?enabled='+(enabled?'1':'0'),{cache:'no-store'});
-  if(!response.ok)throw new Error('HTTP '+response.status);
-  await response.text();
-  testPatternEnabled=enabled;
-  testPatternButton.textContent=enabled?'关闭测试画面':'测试画面';
-  setStatus(enabled?'iPhone H.264 测试源已启动，正在等待视频帧':'测试源已关闭，等待 CarPlay 视频流','ok');
- }catch(error){setStatus('测试源请求失败：'+(error&&error.message?error.message:String(error)),'bad')}
-}
-testPatternButton.addEventListener('click',()=>setTestPattern(!testPatternEnabled));
 
 // ---------- optional CarPlay audio ----------
 const AudioContextClass=window.AudioContext||window.webkitAudioContext;
