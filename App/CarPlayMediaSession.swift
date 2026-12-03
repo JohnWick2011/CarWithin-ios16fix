@@ -107,10 +107,19 @@ final class CarPlayMediaSession {
             }
             let proposed = values["features"] as? [String] ?? []
             onLog?(CWL("iPhone 提议的会话功能：{1}", [String(describing: proposed.joined(separator: ", "))]))
-            // Keep the session feature contract consistent with /info's single main display.
-            // altScreen/mainBuffered are not advertised; HEVC is acknowledged only when
-            // the matching hevcInfo is present in /info.
-            let features = proposed.filter { $0 == "viewAreas" || ($0 == "hevc" && hevc) }
+            // This /info profile advertises one display, so do not claim alternate-screen
+            // or buffered multi-display capabilities. Explicitly acknowledge the proposed
+            // H.264 level: this receiver accepts H.264 screen streams, and the iPhone's
+            // current session reached RECORD but did not issue the type-110 video SETUP
+            // when only viewAreas was acknowledged.
+            let supported: Set<String> = ["uiContext", "viewAreas", "cornerMasks", "focusTransfer",
+                "mainBuffered", "altScreen", "enhancedSiri", "h.264Level5.1"] .union(hevc ? ["hevc"] : [])
+            let features: [String]
+            if CarPlayInfo.fullSessionFeatures {
+                features = proposed.isEmpty ? (hevc ? ["hevc", "viewAreas"] : ["viewAreas"]) : proposed.filter { supported.contains($0) }
+            } else {
+                features = proposed.filter { $0 == "viewAreas" || ($0 == "hevc" && hevc) }
+            }
             response = ["eventPort": listener.port, "timingPort": timing!.port, "enabledFeatures": features]
             onLog?(CWL("事件/时钟同步监听器已就绪：{1}/{2}；初始 SETUP 无 streams，保守回应 enabledFeatures={3}",
                 [String(describing: listener.port), String(describing: timing!.port), features.joined(separator: ",")]))
@@ -211,8 +220,8 @@ final class CarPlayMediaSession {
         }
     }
     private func acceptEvent(_ connection: MediaTCPConnection) {
-        // iOS 16 may connect, close, then reconnect its encrypted event socket.
-        // Replace the stale slot instead of rejecting the new socket forever.
+        // The event socket may connect, close, and reconnect under the same RTSP session.
+        // Replace the old slot so a dead socket cannot permanently block keyframe/HID commands.
         let old = event
         event = connection
         old?.stop()
@@ -225,7 +234,10 @@ final class CarPlayMediaSession {
             guard let self, let connection, self.event === connection, let cipher = self.eventCipher else { return }
             for request in try self.eventParser.append(cipher.receive(bytes)) {
                 if request.method.hasPrefix("RTSP/") || request.method.hasPrefix("HTTP/") {
-                    self.handleEventResponse(request)
+                    if request.target != "200" {
+                        self.onLog?(CWL("iPhone 拒绝了事件命令（状态 {1}，CSeq {2}）",
+                                        [String(describing: request.target), String(describing: request.headers["cseq"] ?? "?")]))
+                    }
                     continue
                 }
                 try connection.send(cipher.encrypt(RTSPResponse().encoded(for: request)))
@@ -251,98 +263,48 @@ final class CarPlayMediaSession {
         _ = sendHID(uuid, release, label: CWL("按键"))
     }
     func requestSiri() {
-        guard sendCommand(["type": "requestSiri", "params": ["siriAction": 2]], label: "Siri") != nil else {
+        guard sendCommand(["type": "requestSiri", "params": ["siriAction": 2]], label: "Siri") else {
             onLog?(CWL("Siri 未发送：事件通道尚未连接")); return
         }
         _ = sendCommand(["type": "requestSiri", "params": ["siriAction": 3]], label: "Siri")
     }
-    /// Desired appearance remains pending until the iPhone confirms it with HTTP 200.
-    private var nightModeTarget: Bool?
-    private var nightModeConfirmed: Bool?
-    private var nightModeInFlight: Int?
-    private var nightModeSentValue: Bool?
-    private var nightModeAttempts = 0
-    private static let nightModeAttemptLimit = 3
-
+    /// Latest wanted day/night state; kept until the event channel can carry it.
+    private var pendingNightMode: Bool?
     func setNightMode(_ night: Bool) {
-        nightModeTarget = night
-        nightModeAttempts = 0
+        pendingNightMode = night
         flushNightMode()
     }
     private func flushNightMode() {
-        guard let target = nightModeTarget, hasEventChannel, nightModeInFlight == nil else { return }
-        guard target != nightModeConfirmed else { nightModeTarget = nil; return }
-        guard nightModeAttempts < Self.nightModeAttemptLimit else {
-            nightModeTarget = nil
-            onLog?(CWL("夜间模式下发失败（iPhone 连续拒绝 {1} 次），本次会话保持 iPhone 自己的外观",
-                       [String(describing: nightModeAttempts)]))
-            return
+        guard let night = pendingNightMode, hasEventChannel else { return }
+        if sendCommand(["type": "setNightMode", "params": ["nightMode": night]], label: CWL("夜间模式")) {
+            pendingNightMode = nil
+            onLog?(CWL("已通知 iPhone 切换为{1}外观", [String(describing: night ? CWL("夜间") : CWL("白天"))]))
         }
-        guard let sent = sendCommand(["type": "setNightMode", "params": ["nightMode": target]], label: CWL("夜间模式")) else { return }
-        nightModeInFlight = sent
-        nightModeSentValue = target
-        nightModeAttempts += 1
-        scheduleNightModeTimeout(sent)
-    }
-    private func scheduleNightModeTimeout(_ sequence: Int) {
-        queue.asyncAfter(deadline: .now() + 8) { [weak self] in
-            guard let self, self.nightModeInFlight == sequence else { return }
-            self.nightModeInFlight = nil
-            self.onLog?(CWL("夜间模式 8 秒没有回音，重发"))
-            self.flushNightMode()
-        }
-    }
-    private func handleEventResponse(_ response: RTSPRequest) {
-        let sequence = response.headers["cseq"].flatMap { Int($0) }
-        let accepted = response.target == "200"
-        let belongsToNightMode = nightModeInFlight != nil && (sequence == nil || sequence == nightModeInFlight)
-        if belongsToNightMode {
-            nightModeInFlight = nil
-            if accepted {
-                let value = nightModeSentValue ?? false
-                nightModeSentValue = nil
-                nightModeConfirmed = value
-                onLog?(CWL("iPhone 已确认切换为{1}外观", [String(describing: value ? CWL("夜间") : CWL("白天"))]))
-                if nightModeTarget != nil { flushNightMode() }
-            } else {
-                nightModeSentValue = nil
-                onLog?(CWL("夜间模式第 {1} 次被拒（状态 {2}），1.5 秒后重发",
-                           [String(describing: nightModeAttempts), String(describing: response.target)]))
-                queue.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.flushNightMode() }
-            }
-            return
-        }
-        guard !accepted else { return }
-        onLog?(CWL("iPhone 拒绝了事件命令（状态 {1}，CSeq {2}）",
-                   [String(describing: response.target), sequence.map { String($0) } ?? CWL("缺失")]))
     }
     private func sendHID(_ uuid: String, _ report: Data, label: String) -> Bool {
-        sendCommand(["type": "hidSendReport", "uuid": uuid, "hidReport": report], label: label) != nil
+        sendCommand(["type": "hidSendReport", "uuid": uuid, "hidReport": report], label: label)
     }
     /// Asks the iPhone to encode an IDR/IRAP picture now. CarPlay only sends one keyframe at stream
     /// start, so every decoder recovery and every late browser viewer depends on this command.
-    func requestKeyFrame() -> Bool { sendCommand(["type": "forceKeyFrame"], label: CWL("关键帧请求")) != nil }
+    func requestKeyFrame() -> Bool { sendCommand(["type": "forceKeyFrame"], label: CWL("关键帧请求")) }
     /// Car-initiated command on the encrypted event channel (same framing as HID reports).
-    private func sendCommand(_ command: [String: Any], label: String) -> Int? {
-        guard let event, let eventCipher else { return nil }
+    private func sendCommand(_ command: [String: Any], label: String) -> Bool {
+        guard let event, let eventCipher else { return false }
         do {
             let body = try PropertyListSerialization.data(fromPropertyList: command, format: .binary, options: 0)
             cseq += 1
-            let sequence = cseq
-            let header = "POST /command RTSP/1.0\r\nContent-Type: application/x-apple-binary-plist\r\nContent-Length: \(body.count)\r\nCSeq: \(sequence)\r\n\r\n"
+            let header = "POST /command RTSP/1.0\r\nContent-Type: application/x-apple-binary-plist\r\nContent-Length: \(body.count)\r\nCSeq: \(cseq)\r\n\r\n"
             try event.send(eventCipher.encrypt(Data(header.utf8) + body))
-            return sequence
+            return true
         } catch {
             onLog?(CWL("{1}写入失败：{2}", [String(describing: label), String(describing: error)]))
             event.stop()
-            if self.event === event { self.event = nil; self.eventCipher = nil }
-            return nil
+            if verifiedStreams != nil { self.event = nil; self.eventCipher = nil }
+            return false
         }
     }
     func stop() {
         guard verifiedStreams == nil || eventListener != nil || timing != nil else { return }
-        nightModeTarget = nil; nightModeConfirmed = nil; nightModeInFlight = nil
-        nightModeSentValue = nil; nightModeAttempts = 0
         audio.values.forEach { $0.stop() }; audio.removeAll()
         if verifiedStreams == nil || hadAudio { hadAudio = false; CarPlayAudio.endMediaSession() }
         stopVideoSource()
