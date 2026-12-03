@@ -115,8 +115,6 @@ final class VideoOutputServer {
     private var showTouches = false
     private var browserAudio = false
     private var hls: CarPlayHLS?
-    /// Optional iPhone-side H.264 source used to verify the complete browser transport path.
-    private var testPatternSource: TestPatternVideoSource?
     private var hlsKeyframeTimer: DispatchSourceTimer?
     #if DEBUG
     private var airPlayRequestDiagnostics = Set<String>()
@@ -141,18 +139,8 @@ final class VideoOutputServer {
         guard !accessUnit.isEmpty else { return }
         queue.async { [weak self] in
             guard let self else { return }
-            if let source = self.testPatternSource {
-                self.testPatternSource = nil
-                source.stop()
-                self.report(CWL("检测到真实视频输入，已自动停止 iPhone 测试视频源"))
-            }
             self.appendOnQueue(accessUnit, codec: codec)
         }
-    }
-
-    private func appendTestPattern(_ accessUnit: Data, codec: VideoCodec) {
-        guard !accessUnit.isEmpty else { return }
-        queue.async { [weak self] in self?.appendOnQueue(accessUnit, codec: codec) }
     }
 
     func appendAudio(_ buffer: AVAudioPCMBuffer, stream: Int, stamp: UInt64) {
@@ -332,16 +320,6 @@ final class VideoOutputServer {
             headers[String(line[..<colon]).lowercased()] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
         }
         client.buffer.removeAll(keepingCapacity: false)
-        if path == "/test-pattern" {
-            let enabled = URLComponents(string: rawTarget)?.queryItems?.first(where: { $0.name == "enabled" })?.value == "1"
-            setTestPatternOnQueue(enabled)
-            let body = enabled ? "testPattern=on\ncodec=H.264\nsource=iPhone\n" : "testPattern=off\n"
-            sendHTTP(status: "200 OK", contentType: "text/plain; charset=utf-8",
-                     body: Data(body.utf8), to: client.connection) { [weak self, weak client] in
-                guard let self, let client else { return }; self.close(client, reason: nil)
-            }
-            return
-        }
         // Diagnostic endpoints are independent of the video/HLS pipeline and remain useful
         // while the browser is waiting for a keyframe.
         if path == "/log" || path == "/log.txt" {
@@ -657,23 +635,6 @@ final class VideoOutputServer {
 
     // MARK: Video
 
-    private func setTestPatternOnQueue(_ enabled: Bool) {
-        if enabled {
-            guard testPatternSource == nil else { return }
-            let source = TestPatternVideoSource(width: width, height: height, fps: fps) { [weak self] accessUnit in
-                self?.appendTestPattern(accessUnit, codec: .h264)
-            }
-            testPatternSource = source
-            source.start()
-            report(CWL("iPhone H.264 测试视频源已请求启动；浏览器将通过真实 WebSocket 视频通道接收"))
-        } else {
-            guard let source = testPatternSource else { return }
-            testPatternSource = nil
-            source.stop()
-            report(CWL("iPhone H.264 测试视频源已请求停止"))
-        }
-    }
-
     private func appendOnQueue(_ accessUnit: Data, codec: VideoCodec) {
         guard accessUnit.count <= 8 * 1024 * 1024 else { return }
         let units: [Data]
@@ -930,7 +891,6 @@ final class VideoOutputServer {
     #endif
 
     private func stopOnQueue() {
-        testPatternSource?.stop(); testPatternSource = nil
         hlsKeyframeTimer?.cancel(); hlsKeyframeTimer = nil
         generation = UUID(); listener?.cancel(); listener = nil
         secureListener?.cancel(); secureListener = nil; securePort = nil
