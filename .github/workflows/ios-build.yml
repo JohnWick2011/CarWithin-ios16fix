@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - fix/ios16.5-pair-verify-auth-setup
+      - fix/current-wifi-ssid-read-20261204
   workflow_dispatch:
 
 jobs:
@@ -64,6 +65,8 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
+            TDS_WIFI_ENTITLEMENTS=App/TDSCarKit.entitlements \
+            TDS_WIFI_NAME_DETECTION=YES \
             PRODUCT_BUNDLE_IDENTIFIER=com.hanlinzhou.SameDeviceCarPlayPoC \
             -derivedDataPath build/source
 
@@ -82,7 +85,24 @@ jobs:
 
           cp -R "$APP_PATH" Payload/
 
-          # Ensure the app is not Apple code-signed
+          # TrollStore preserves entitlements embedded in the main Mach-O signature.
+          # A plain CODE_SIGNING_ALLOWED=NO build has no Wi-Fi entitlements, even though
+          # App/TDSCarKit.entitlements exists in the repository. Fake-sign the executable
+          # with ldid so the installed app can use CNCopyCurrentNetworkInfo,
+          # NEHotspotNetwork.fetchCurrent and the private MobileWiFi fallback.
+          brew install ldid
+          EXECUTABLE_NAME=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_PATH/Info.plist")
+          EXECUTABLE_PATH="$APP_PATH/$EXECUTABLE_NAME"
+          test -s "$EXECUTABLE_PATH"
+          ldid -SApp/TDSCarKit.entitlements "$EXECUTABLE_PATH"
+          ldid -e "$EXECUTABLE_PATH" > "$RUNNER_TEMP/embedded-entitlements.plist"
+          plutil -lint "$RUNNER_TEMP/embedded-entitlements.plist"
+          /usr/libexec/PlistBuddy -c 'Print :com.apple.developer.networking.wifi-info' "$RUNNER_TEMP/embedded-entitlements.plist" | grep -qx true
+          /usr/libexec/PlistBuddy -c 'Print :com.apple.wifi.manager-access' "$RUNNER_TEMP/embedded-entitlements.plist" | grep -qx true
+          /usr/libexec/PlistBuddy -c 'Print :TDSWiFiNameDetection' "$APP_PATH/Info.plist" | grep -qx YES
+          echo "Verified Wi-Fi entitlements and SSID detection flag in app executable."
+
+          # Keep the ldid Mach-O signature; remove only any bundle-level Apple signature directory.
           rm -rf Payload/TDSCarKit.app/_CodeSignature
 
           # Create standard IPA structure
