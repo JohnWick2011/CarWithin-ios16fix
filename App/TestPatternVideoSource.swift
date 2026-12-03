@@ -16,8 +16,8 @@ final class TestPatternVideoSource {
     private var frameNumber: Int64 = 0
 
     init(width: Int, height: Int, fps: Int, onAccessUnit: @escaping (Data) -> Void) {
-        self.width = max(320, min(width, 1920))
-        self.height = max(240, min(height, 1080))
+        self.width = max(320, min(width, 1920)) & ~1
+        self.height = max(240, min(height, 1080)) & ~1
         self.fps = max(1, min(fps, 30))
         self.onAccessUnit = onAccessUnit
     }
