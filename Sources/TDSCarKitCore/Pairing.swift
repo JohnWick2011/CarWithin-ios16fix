@@ -134,10 +134,12 @@ public final class PairVerify {
                       let signature = sub[10] else {
                     throw ProtocolError.malformed("pair-verify controller fields")
                 }
-                guard let trustedKey = lookup(id),
-                      trustedKey.isValidSignature(signature, for: peerEphemeral + idData + localEphemeral) else {
-                    // A stale or missing controller pairing is recoverable: ask the phone
-                    // to run pair-setup again instead of tearing down the RTSP connection.
+                guard let trustedKey = lookup(id) else {
+                    reset()
+                    return TLV8.encode([(6, Data([2])), (7, Data([1]))])
+                }
+                guard trustedKey.isValidSignature(signature, for: peerEphemeral + idData + localEphemeral) else {
+                    // A stale public key is equivalent to a missing pairing record.
                     reset()
                     return TLV8.encode([(6, Data([2])), (7, Data([1]))])
                 }
