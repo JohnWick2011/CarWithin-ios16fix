@@ -179,19 +179,11 @@ final class SameDeviceProbe {
                 else { self.finish(message) }
             }
         }
-        // Retry only once, changing the Wi-Fi group instead of repeatedly sending identical 0x4301 packets.
+        // Keep one accessory identity and one Wi-Fi parameter snapshot for the
+        // full control-connection wait window. A second, contradictory 0x4301
+        // could race with the head unit while it is processing the first request.
         if expectsLocalControl {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
-                guard let self, self.active, self.generation == run, self.requested, !self.controlConnected else { return }
-                do {
-                    let retryIncludesWiFi = !self.firstSendIncludesWiFi
-                    self.onLog?(CWL("5 秒内没有 CarPlay TCP 连接，切换 Wi-Fi 参数组重试：{1}",
-                                    [retryIncludesWiFi ? CWL("发送") : CWL("省略")]))
-                    try self.requestSession(configuration, includeWiFi: retryIncludesWiFi)
-                } catch {
-                    self.onLog?(CWL("无线参数组切换重试失败：{1}", [String(describing: error.localizedDescription)]))
-                }
-            }
+            onLog?(CWL("本次 iAP2 会话只发送一次 0x4301；等待期间保持 Wi-Fi 参数组和配件标识不变"))
             for delay in [3.0, 7.0] {
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                     guard let self, self.active, self.generation == run, !self.controlConnected else { return }
