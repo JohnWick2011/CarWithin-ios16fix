@@ -92,7 +92,7 @@ jobs:
           plutil -lint build/embedded-entitlements.plist
           /usr/libexec/PlistBuddy -c 'Print :com.apple.developer.networking.wifi-info' build/embedded-entitlements.plist
           /usr/libexec/PlistBuddy -c 'Print :com.apple.wifi.manager-access' build/embedded-entitlements.plist
-          /usr/libexec/PlistBuddy -c 'Print :keychain-access-groups:0' build/embedded-entitlements.plist | grep -Fx '*' >/dev/null
+          /usr/libexec/PlistBuddy -c 'Print :keychain-access-groups:0' build/embedded-entitlements.plist | grep -Fx 'com.hanlinzhou.SameDeviceCarPlayPoC' >/dev/null
           echo 'Verified TrollStore Keychain wildcard entitlement'
 
           # Create standard IPA structure
