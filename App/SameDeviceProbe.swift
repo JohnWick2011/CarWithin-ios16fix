@@ -94,7 +94,7 @@ final class SameDeviceProbe {
         guard active, !controlConnected else { return }
         if let pendingStart {
             attemptStart(pendingStart, generation: generation)
-        } else if requested, !resentAfterBonjour, let configuration {
+        } else if requested, !resentAfterBonjour, !UserDefaults.standard.bool(forKey: "cw.noBonjourStartGate"), let configuration {
             resentAfterBonjour = true
             onLog?(CWL("AirPlay 服务通告完成，补发一次 0x4301"))
             do { try requestSession(configuration, includeWiFi: firstSendIncludesWiFi) }
@@ -104,6 +104,11 @@ final class SameDeviceProbe {
 
     private func attemptStart(_ configuration: ReceiverConfiguration, generation run: UUID) {
         guard active, generation == run, !controlConnected else { return }
+        if UserDefaults.standard.bool(forKey: "cw.noBonjourStartGate") {
+            onLog?(CWL("实验模式：不等待 AirPlay Bonjour，直接发送 0x4301"))
+            beginStart(configuration, generation: run)
+            return
+        }
         guard bonjourReady, let registeredAt = bonjourAt else {
             onLog?(CWL("CarPlay 已可用，但 AirPlay Bonjour 尚未就绪，暂缓 0x4301"))
             scheduleFallback(generation: run)
