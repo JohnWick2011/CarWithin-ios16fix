@@ -317,6 +317,7 @@ final class CarPlayMediaSession {
             try event.send(eventCipher.encrypt(Data(header.utf8) + body))
             return true
         } catch {
+            pendingEventCommands.removeValue(forKey: String(cseq))
             onLog?(CWL("{1}写入失败：{2}", [String(describing: label), String(describing: error)]))
             event.stop()
             if verifiedStreams != nil { self.event = nil; self.eventCipher = nil }
