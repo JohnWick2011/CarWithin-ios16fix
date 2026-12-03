@@ -112,8 +112,9 @@ final class CarPlayMediaSession {
             // H.264 level: this receiver accepts H.264 screen streams, and the iPhone's
             // current session reached RECORD but did not issue the type-110 video SETUP
             // when only viewAreas was acknowledged.
-            let supported: Set<String> = ["uiContext", "viewAreas", "cornerMasks", "focusTransfer",
-                "mainBuffered", "altScreen", "enhancedSiri", "h.264Level5.1"] .union(hevc ? ["hevc"] : [])
+            let supported = Set(["uiContext", "viewAreas", "cornerMasks", "focusTransfer",
+                "mainBuffered", "altScreen", "enhancedSiri", "h.264Level5.1"])
+                .union(hevc ? ["hevc"] : [])
             let features: [String]
             if CarPlayInfo.fullSessionFeatures {
                 features = proposed.isEmpty ? (hevc ? ["hevc", "viewAreas"] : ["viewAreas"]) : proposed.filter { supported.contains($0) }
