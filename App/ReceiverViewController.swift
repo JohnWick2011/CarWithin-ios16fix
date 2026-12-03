@@ -1926,6 +1926,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                       codec: CarPlayInfo.effectiveCodec(config.videoCodec), iconWidthMM: config.widthPhysicalMM)
             updateVideoAspect()
             guard saveSettings(config) else { stopVehicleProjection(); return }
+            if sameDeviceAttempts > 0 {
+                config.name = Self.retryAccessoryName(config.name, round: sameDeviceAttempts)
+                config.port = Self.retryControlPort(round: sameDeviceAttempts)
+                log(CWL("自动重试使用新配件名「{1}」和 RTSP 端口 {2}",
+                        [String(describing: config.name), String(describing: config.port)]))
+            }
             sessionHasVehicleButton = CarPlayInfo.vehicleButtonSize(in: config) != nil
             // Activate while foregrounded, before the virtual CarPlay route is selected.
             // Waiting until willResignActive can fail to acquire an audio session on CarAudio.
@@ -1980,6 +1986,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     return
                 }
                 self.sameDeviceAttempts += 1
+                let rotated = ReceiverConfiguration.freshDeviceID()
+                ReceiverConfiguration.adoptDeviceID(rotated)
+                self.sameDevice.firstSendIncludesWiFi = false
+                self.log(CWL("媒体会话重试换用新配件标识 {1}", [String(describing: rotated)]))
                 self.restartCarPlay(reason: CWL("iPhone 拆除媒体会话，自动重连第 {1}/3 次：{2}",
                                                 [String(self.sameDeviceAttempts), reason]))
             }
@@ -2496,6 +2506,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.toggleReceiver()
             self.restartingAutomatically = false
         }
+    }
+
+    /// Retry names are kept under Bonjour's 63-byte instance-name limit.
+    private static func retryAccessoryName(_ base: String, round: Int) -> String {
+        let suffix = " (\(max(round, 1) + 1))"
+        var trimmed = base.isEmpty ? "CarWithin" : base
+        while trimmed.utf8.count + suffix.utf8.count > 63, !trimmed.isEmpty { trimmed.removeLast() }
+        return trimmed + suffix
+    }
+    /// Rotate the RTSP port too: 0x4301 carries the port explicitly.
+    private static func retryControlPort(round: Int) -> UInt16 {
+        UInt16(7000 + max(1, min(round, 8)))
     }
 
     /// The car button on the CarPlay home screen: 120 px, a white car on the app's blue.
