@@ -139,6 +139,19 @@ final class VideoOutputServer {
 
     func append(_ accessUnit: Data, codec: VideoCodec) {
         guard !accessUnit.isEmpty else { return }
+        queue.async { [weak self] in
+            guard let self else { return }
+            if let source = self.testPatternSource {
+                self.testPatternSource = nil
+                source.stop()
+                self.report(CWL("检测到真实视频输入，已自动停止 iPhone 测试视频源"))
+            }
+            self.appendOnQueue(accessUnit, codec: codec)
+        }
+    }
+
+    private func appendTestPattern(_ accessUnit: Data, codec: VideoCodec) {
+        guard !accessUnit.isEmpty else { return }
         queue.async { [weak self] in self?.appendOnQueue(accessUnit, codec: codec) }
     }
 
@@ -648,7 +661,7 @@ final class VideoOutputServer {
         if enabled {
             guard testPatternSource == nil else { return }
             let source = TestPatternVideoSource(width: width, height: height, fps: fps) { [weak self] accessUnit in
-                self?.append(accessUnit, codec: .h264)
+                self?.appendTestPattern(accessUnit, codec: .h264)
             }
             testPatternSource = source
             source.start()
