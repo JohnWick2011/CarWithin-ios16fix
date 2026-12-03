@@ -36,6 +36,19 @@ final class AccessoryMessagesTests: XCTestCase {
         XCTAssertEqual(address, [.init(id: 0, value: Data("127.0.0.1\0".utf8))])
         XCTAssertNil(decoded.parameters.first { $0.id == 1 }, "Local mode must not supply invented Wi-Fi credentials")
     }
+    func testStartSessionTopLevelParameterOrderAndValues() throws {
+        let message = try AccessoryMessages.startSession(address: "192.168.15.12", port: 7000,
+            deviceID: "02:03:04:05:06:07")
+        XCTAssertEqual(message.id, 0x4301)
+        XCTAssertEqual(message.parameters.map(\\.id), [0, 2, 3, 4, 5])
+
+        let addressGroup = try IAP2Parameter.parse(XCTUnwrap(message.parameters.first { $0.id == 0 }).value)
+        XCTAssertEqual(addressGroup, [.init(id: 0, value: Data("192.168.15.12\\0".utf8))])
+        XCTAssertEqual(XCTUnwrap(message.parameters.first { $0.id == 2 }).value, Data([0, 0, 0x1b, 0x58]))
+        XCTAssertEqual(XCTUnwrap(message.parameters.first { $0.id == 3 }).value, Data("02:03:04:05:06:07\\0".utf8))
+        XCTAssertEqual(XCTUnwrap(message.parameters.first { $0.id == 4 }).value, Data([0]))
+        XCTAssertEqual(XCTUnwrap(message.parameters.first { $0.id == 5 }).value, Data("509.11\\0".utf8))
+    }
     func testIdentificationTransportIDsAndBluetoothAddress() throws {
         let message = try AccessoryMessages.identification(name: "Test", deviceID: "02:03:04:05:06:07")
         for (groupID, transportID) in [(UInt16(16), UInt8(1)), (17, 2), (24, 3)] {
