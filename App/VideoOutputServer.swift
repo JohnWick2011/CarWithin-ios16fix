@@ -322,7 +322,7 @@ final class VideoOutputServer {
         if path == "/test-pattern" {
             let enabled = URLComponents(string: rawTarget)?.queryItems?.first(where: { $0.name == "enabled" })?.value == "1"
             setTestPatternOnQueue(enabled)
-            let body = enabled ? "testPattern=on\\ncodec=H.264\\nsource=iPhone\\n" : "testPattern=off\\n"
+            let body = enabled ? "testPattern=on\ncodec=H.264\nsource=iPhone\n" : "testPattern=off\n"
             sendHTTP(status: "200 OK", contentType: "text/plain; charset=utf-8",
                      body: Data(body.utf8), to: client.connection) { [weak self, weak client] in
                 guard let self, let client else { return }; self.close(client, reason: nil)
