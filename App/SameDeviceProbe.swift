@@ -24,7 +24,7 @@ final class SameDeviceProbe {
     private var bonjourAt: TimeInterval?
     private var pendingStart: ReceiverConfiguration?
     private var delayScheduled = false
-    var startDelay: TimeInterval = 2.0
+    var startDelay: TimeInterval = 0.0
     var firstSendIncludesWiFi = true
     var onLog: ((String) -> Void)?
     var onFinished: ((String) -> Void)?
