@@ -723,7 +723,8 @@ final class NativeReceiver {
             }
             if state.media == nil {
                 let media = CarPlayMediaSession(queue: queue, secret: secret, peerAddress: state.peerAddress,
-                                                audioEnabled: configuration.audioEnabled, hevc: CarPlayInfo.effectiveCodec(configuration.videoCodec) == .h265,
+                                                audioEnabled: configuration.audioEnabled,
+                                                hevc: CarPlayInfo.effectiveCodec(configuration.videoCodec) == .h265 && !CarPlayInfo.omitHEVCInfo,
                                                 verifiedStreams: usesKoveVideoLifecycle ? state.verifiedStreams : nil)
                 media.onLog = { [weak self] in self?.log($0) }
                 if configuration.motorcycleProfile?.transport == .kove450RRH264 {
@@ -888,7 +889,7 @@ final class NativeReceiver {
                     let safe = area["safeArea"] as? [String: Any] ?? [:]
                     return "view=\((area["originXPixels"] as? NSNumber)?.intValue ?? 0),\((area["originYPixels"] as? NSNumber)?.intValue ?? 0) \((area["widthPixels"] as? NSNumber)?.intValue ?? 0)x\((area["heightPixels"] as? NSNumber)?.intValue ?? 0); safe=\((safe["originXPixels"] as? NSNumber)?.intValue ?? 0),\((safe["originYPixels"] as? NSNumber)?.intValue ?? 0) \((safe["widthPixels"] as? NSNumber)?.intValue ?? 0)x\((safe["heightPixels"] as? NSNumber)?.intValue ?? 0)"
                 }
-                return "initial=\(display["initialViewArea"] ?? "missing"), adjacent=\(display["adjacentViewAreas"] ?? "missing"), areas=[\(rects.joined(separator: " | "))]"
+                return "initial=\(display["initialViewArea"] ?? "missing"), areas=[\(rects.joined(separator: " | "))]"
             }
             log(CWL("响应 /info：显示器数量={1}，类型={2}，尺寸={3}，hevcInfo={4}，modes={5}",
                 [String(describing: displays.count), String(describing: displayTypes),
