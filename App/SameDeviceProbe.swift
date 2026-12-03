@@ -169,8 +169,10 @@ final class SameDeviceProbe {
             DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
                 guard let self, self.active, self.generation == run, self.requested, !self.controlConnected else { return }
                 do {
-                    self.onLog?(CWL("5 秒内没有 CarPlay TCP 连接，改为省略 Wi-Fi 参数组重试一次"))
-                    try self.requestSession(configuration, includeWiFi: !self.firstSendIncludesWiFi)
+                    let retryIncludesWiFi = !self.firstSendIncludesWiFi
+                    self.onLog?(CWL("5 秒内没有 CarPlay TCP 连接，切换 Wi-Fi 参数组重试：{1}",
+                                    [retryIncludesWiFi ? CWL("发送") : CWL("省略")]))
+                    try self.requestSession(configuration, includeWiFi: retryIncludesWiFi)
                 } catch {
                     self.onLog?(CWL("无线参数组切换重试失败：{1}", [String(describing: error.localizedDescription)]))
                 }
