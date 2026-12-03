@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - fix/ios16.5-pair-verify-auth-setup
+      - fix/wifi-name-detection-38045e3
   workflow_dispatch:
 
 jobs:
@@ -82,8 +83,14 @@ jobs:
 
           cp -R "$APP_PATH" Payload/
 
-          # Ensure the app is not Apple code-signed
-          rm -rf Payload/TDSCarKit.app/_CodeSignature
+          # The unsigned build has no embedded entitlements. TrollStore reads the entitlement
+          # blob from the main executable signature, so ad-hoc sign it with ldid before packaging.
+          brew install ldid
+          ldid -SApp/TDSCarKit.entitlements Payload/TDSCarKit.app/TDSCarKit
+          ldid -e Payload/TDSCarKit.app/TDSCarKit > build/embedded-entitlements.plist
+          plutil -lint build/embedded-entitlements.plist
+          /usr/libexec/PlistBuddy -c 'Print :com.apple.developer.networking.wifi-info' build/embedded-entitlements.plist
+          /usr/libexec/PlistBuddy -c 'Print :com.apple.wifi.manager-access' build/embedded-entitlements.plist
 
           # Create standard IPA structure
           ditto -c -k --sequesterRsrc --keepParent Payload CarWithin-TrollStore.ipa
