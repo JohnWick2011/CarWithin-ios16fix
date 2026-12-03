@@ -19,6 +19,22 @@ enum CarPlayInfo {
 
     static func features(audio: Bool) -> UInt64 { audio ? 0x615653aee2 : 0x615653aee2 & ~UInt64(0x10004540a00) }
 
+    /// Runtime codec override used by the bounded H.265 → H.264 recovery ladder.
+    static func effectiveCodec(_ configured: VideoCodec) -> VideoCodec {
+        UserDefaults.standard.string(forKey: "cw.codecOverride").flatMap(VideoCodec.init(rawValue:)) ?? configured
+    }
+    static var omitHEVCInfo: Bool { UserDefaults.standard.bool(forKey: "cw.omitHEVCInfo") }
+    static var codecDegradeStage: Int {
+        get { UserDefaults.standard.integer(forKey: "cw.codecDegradeStage") }
+        set { UserDefaults.standard.set(newValue, forKey: "cw.codecDegradeStage") }
+    }
+    static func resetRuntimeOverrides() {
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: "cw.codecOverride")
+        defaults.removeObject(forKey: "cw.omitHEVCInfo")
+        defaults.removeObject(forKey: "cw.codecDegradeStage")
+    }
+
     /// 30–60 in steps of 5 (round half up), as the iPhone expects for maxFPS.
     static func sanitizedFPS(_ fps: Int) -> Int {
         let clamped = min(60, max(30, fps))
@@ -63,7 +79,8 @@ enum CarPlayInfo {
             "keepAliveLowPower": false, "keepAliveSendStatsAsBody": false, "modes": modes,
             "extendedFeatures": ["vocoderInfo", "enhancedRequestCarUI"],
             "displays": [display], "hidDevices": hidDevices]
-        if config.videoCodec == .h265 { info["hevcInfo"] = [String: Any]() }
+        let codec = effectiveCodec(config.videoCodec)
+        if codec == .h265, !omitHEVCInfo { info["hevcInfo"] = [String: Any]() }
         if let icon = config.oemIconPNG, let size = vehicleButtonSize(in: config) {
             // The car button on the CarPlay home screen; tapping it sends requestUI.
             info["oemIconVisible"] = true
