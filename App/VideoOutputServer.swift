@@ -50,6 +50,13 @@ final class VideoOutputServer {
         var webCodecs = false
         var wantsAudio = false
         var usesAudioClock = false
+        // Browser-side presentation telemetry; network delivery alone does not prove a frame rendered.
+        var presentedFrames = -1
+        var presentedStillSince: Date?
+        var freezeLoggedAt: Date?
+        var lastHeartbeatAt: Date?
+        var heartbeats = 0
+        var sentFrames = 0
         let secure: Bool
         init(connection: NWConnection, secure: Bool) {
             self.connection = connection; self.secure = secure
@@ -296,7 +303,8 @@ final class VideoOutputServer {
         let lines = headerText.components(separatedBy: "\r\n")
         let request = lines.first?.split(separator: " ") ?? []
         guard request.count == 3 else { reject(client, status: "405 Method Not Allowed"); return }
-        let path = String(request[1]).split(separator: "?", maxSplits: 1).first.map(String.init) ?? "/"
+        let rawTarget = String(request[1])
+        let path = rawTarget.split(separator: "?", maxSplits: 1).first.map(String.init) ?? "/"
         guard request[0] == "GET" else {
             #if DEBUG
             logAirPlayRequest(from: client.peer, method: String(request[0]), path: path, status: 405)
@@ -309,6 +317,45 @@ final class VideoOutputServer {
             headers[String(line[..<colon]).lowercased()] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
         }
         client.buffer.removeAll(keepingCapacity: false)
+        // Diagnostic endpoints are independent of the video/HLS pipeline and remain useful
+        // while the browser is waiting for a keyframe.
+        if path == "/log" || path == "/log.txt" {
+            let tail = URLComponents(string: rawTarget)?.queryItems?.first(where: { $0.name == "tail" })?.value.flatMap(Int.init)
+            let body = Data(AppLog.shared.text(tail: tail).utf8)
+            sendHTTP(status: "200 OK", contentType: "text/plain; charset=utf-8", body: body, to: client.connection) { [weak self, weak client] in
+                guard let self, let client else { return }; self.close(client, reason: nil)
+            }
+            return
+        }
+        if path == "/rtsp" || path == "/rtsp.txt" {
+            sendHTTP(status: "200 OK", contentType: "text/plain; charset=utf-8",
+                     body: Data(RTSPTrace.shared.snapshot().utf8), to: client.connection) { [weak self, weak client] in
+                guard let self, let client else { return }; self.close(client, reason: nil)
+            }
+            return
+        }
+        if path == "/log.html" || path == "/logs" {
+            sendHTTP(status: "200 OK", contentType: "text/html; charset=utf-8",
+                     body: Data(AppLog.page.utf8), to: client.connection) { [weak self, weak client] in
+                guard let self, let client else { return }; self.close(client, reason: nil)
+            }
+            return
+        }
+        if path == "/viewers" {
+            let lines = clients.values.filter { $0.mode != .request }.sorted { $0.browserOrder < $1.browserOrder }.map { viewer -> String in
+                let age = viewer.lastHeartbeatAt.map { String(format: "%.1f", Date().timeIntervalSince($0)) } ?? "-"
+                let still = viewer.presentedStillSince.map { String(format: "%.1f", Date().timeIntervalSince($0)) } ?? "-"
+                return "\(viewer.peer) \(viewer.mode) \(viewer.webCodecs ? "WebCodecs" : "MSE")"
+                    + " started=\(viewer.streamStarted) presented=\(viewer.presentedFrames) still=\(still)s"
+                    + " heartbeats=\(viewer.heartbeats) heartbeatAge=\(age)s sent=\(viewer.sentFrames)"
+                    + " pending=\(viewer.pendingBytes)B skipped=\(viewer.gaps)"
+            }
+            let body = Data(((lines.isEmpty ? "暂无浏览器连接" : lines.joined(separator: "\n")) + "\n").utf8)
+            sendHTTP(status: "200 OK", contentType: "text/plain; charset=utf-8", body: body, to: client.connection) { [weak self, weak client] in
+                guard let self, let client else { return }; self.close(client, reason: nil)
+            }
+            return
+        }
         if let hls {
             let resource = hls.resource(at: path)
             #if DEBUG
@@ -419,6 +466,8 @@ final class VideoOutputServer {
         case "ready":
             if !client.browserReady, let id = object["viewer"] as? String { client.viewerID = UUID(uuidString: id) }
             client.browserReady = true; client.waitingForIDR = true; client.streamStarted = false; client.skippingToIDR = false
+            client.presentedFrames = -1; client.presentedStillSince = nil; client.freezeLoggedAt = nil
+            client.lastHeartbeatAt = Date(); client.heartbeats = 0; client.sentFrames = 0
             let webCodecs = object["decoder"] as? String == "webcodecs"
             if webCodecs != client.webCodecs || !client.streamStarted {
                 onLog?(CWL("{1} 使用{2}解码", [String(describing: client.peer), String(describing: webCodecs ? CWL(" WebCodecs 低延迟") : CWL(" MSE 兼容"))]))
@@ -472,6 +521,30 @@ final class VideoOutputServer {
             client.display = display
             client.awaitingDisplay = false
             updatePrimaryDisplay(changed: client.id)
+        case "hb":
+            client.lastHeartbeatAt = Date()
+            client.heartbeats += 1
+            let frames = (object["frames"] as? NSNumber)?.intValue ?? -1
+            guard client.streamStarted, frames >= 0 else { break }
+            if frames != client.presentedFrames {
+                if let since = client.presentedStillSince, Date().timeIntervalSince(since) >= 4 {
+                    onLog?(CWL("{1} 画面已恢复（页面冻结 {2} 秒）", [String(describing: client.peer), String(Int(Date().timeIntervalSince(since)))]))
+                }
+                client.presentedFrames = frames
+                client.presentedStillSince = nil
+            } else if client.presentedStillSince == nil {
+                client.presentedStillSince = Date()
+            } else if let since = client.presentedStillSince, Date().timeIntervalSince(since) >= 4,
+                      client.freezeLoggedAt.map({ Date().timeIntervalSince($0) > 10 }) ?? true {
+                client.freezeLoggedAt = Date()
+                let hidden = object["hidden"] as? Bool == true
+                let paused = object["paused"] as? Bool == true
+                let rs = (object["rs"] as? NSNumber)?.intValue ?? -1
+                onLog?(CWL("⚠️ {1} 画面已 {2} 秒没有新帧（已呈现 {3}，已推送 {4}，就绪 {5}，暂停 {6}，隐藏 {7}）",
+                           [String(describing: client.peer), String(Int(Date().timeIntervalSince(since))),
+                            String(frames), String(client.sentFrames), String(rs),
+                            String(describing: paused), String(describing: hidden)]))
+            }
         case "struggling":
             guard client.id == primaryBrowser else { break }
             let reason = (object["reason"] as? String).map { String($0.prefix(40)) } ?? CWL("卡顿")
@@ -599,8 +672,12 @@ final class VideoOutputServer {
                 guard keyframe, parameters.isComplete else { return }
                 client.waitingForIDR = false
                 let header = parameters.ordered.reduce(into: Data()) { $0.append(contentsOf: [0, 0, 0, 1]); $0.append($1) }
+                client.sentFrames += 1
                 send(header + annexB, to: client)
-            } else { send(annexB, to: client) }
+            } else {
+                client.sentFrames += 1
+                send(annexB, to: client)
+            }
         case .webSocket:
             guard client.browserReady, let format, let decoderRecord else { return }
             if client.waitingForIDR {
@@ -618,6 +695,7 @@ final class VideoOutputServer {
                 }
                 report(CWL("{1} 已开始显示 CarPlay（{2}{3}）", [String(describing: client.peer), String(describing: parameters.codec.displayName), String(describing: client.webCodecs ? CWL("，低延迟") : "")]))
             }
+            client.sentFrames += 1
             if client.webCodecs {
                 var packet = Data([keyframe ? BrowserPacket.keyframe.rawValue : BrowserPacket.delta.rawValue])
                 Self.appendTimestamp(frame.arrivalUs, to: &packet)
