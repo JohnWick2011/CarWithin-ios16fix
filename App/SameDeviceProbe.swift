@@ -160,10 +160,19 @@ final class SameDeviceProbe {
         // Successful sessions connect almost immediately. After 8 seconds, let the UI
         // rotate the accessory identity and rebuild this attempt instead of waiting 45 seconds.
         if expectsLocalControl {
-            DispatchQueue.main.asyncAfter(deadline: .now() + controlWait) { [weak self] in
+            // The Bonjour-bypass experiment has demonstrated a late loopback TCP
+            // connect (~26 s after 0x4301). Keep this accessory identity/listener
+            // alive long enough to observe the RTSP handshake before rotating it.
+            let waitDuration: TimeInterval = UserDefaults.standard.bool(forKey: "cw.noBonjourStartGate")
+                ? max(controlWait, 30) : controlWait
+            if waitDuration > controlWait {
+                onLog?(CWL("实验模式：控制连接等待延长至 {1} 秒，期间不轮换配件标识",
+                            [String(describing: Int(waitDuration))]))
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + waitDuration) { [weak self] in
                 guard let self, self.active, self.generation == run, self.requested, !self.controlConnected else { return }
                 let message = CWL("iOS 未发起 CarPlay 控制连接（已等 {1} 秒）；本机监听仍在运行。",
-                                  [String(describing: Int(self.controlWait))])
+                                  [String(describing: Int(waitDuration))])
                 self.onLog?(message)
                 if let callback = self.onControlWaitTimedOut { callback(message) }
                 else { self.finish(message) }
