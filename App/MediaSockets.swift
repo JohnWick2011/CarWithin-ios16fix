@@ -104,7 +104,10 @@ final class MediaTiming {
     func timestamp() -> UInt64 { Self.encode(now()).reduce(UInt64(0)) { ($0 << 8) | UInt64($1) } }
     var diagnosticSummary: String {
         let rtt = lastRoundTrip.map { String(format: "%.1fms", $0 * 1000) } ?? "n/a"
-        return "NTP tx=\(sentRequests), req=\(receivedRequests), resp=\(receivedResponses), RTT=\(rtt), offset=\(String(format: "%.3fms", offset * 1000))"
+        let applied = String(format: "%.3fms", offset * 1000)
+        let sample = lastSampleOffset.map { String(format: "%.3fms", $0 * 1000) } ?? "n/a"
+        let verdict = lastOffsetAccepted.map { $0 ? "accepted" : "rejected" } ?? "n/a"
+        return "NTP tx=\(sentRequests), req=\(receivedRequests), resp=\(receivedResponses), RTT=\(rtt), offset=\(applied), sample=\(sample) (\(verdict), rejected=\(rejectedOffsetSamples))"
     }
     private static func encode(_ time: Double) -> Data {
         let seconds = UInt64(time.rounded(.down)), fraction = UInt64((time - time.rounded(.down)) * 4_294_967_296)
@@ -154,14 +157,26 @@ final class MediaTiming {
             } else if bytes[1] == 211, let pending = self.pending, message.subdata(in: 8..<16) == pending {
                 let t1 = Self.decode(pending), t2 = Self.decode(message.subdata(in: 16..<24)), t3 = Self.decode(message.suffix(8)), t4 = self.now()
                 let rtt = (t4 - t1) - (t3 - t2)
-                if rtt >= 0, rtt < 1 {
-                    self.offset += ((t2 - t1) + (t3 - t4)) / 2
+                let sampleOffset = ((t2 - t1) + (t3 - t4)) / 2
+                if rtt >= 0, rtt < 1, sampleOffset.isFinite {
                     self.lastRoundTrip = rtt
+                    self.lastSampleOffset = sampleOffset
+                    // The CarPlay peer is the local iPhone OS service. A multi-day jump is not
+                    // a plausible same-device correction; preserve it for diagnostics, not use.
+                    if abs(sampleOffset) <= 5 {
+                        self.offset += sampleOffset
+                        self.lastOffsetAccepted = true
+                    } else {
+                        self.rejectedOffsetSamples += 1
+                        self.lastOffsetAccepted = false
+                    }
                 }
                 self.receivedResponses += 1
                 self.pending = nil
                 if self.receivedResponses == 1 || self.receivedResponses % 10 == 0 {
-                    self.onLog?("时钟同步：收到 iPhone NTP 响应，\(self.diagnosticSummary)")
+                    let sample = self.lastSampleOffset.map { String(format: "%.6fs", $0) } ?? "n/a"
+                    let verdict = self.lastOffsetAccepted == true ? "已应用" : (self.lastOffsetAccepted == false ? "异常样本已忽略" : "未更新")
+                    self.onLog?("时钟同步：收到 iPhone NTP 响应，\(self.diagnosticSummary)，本次样本=\(sample)，\(verdict)")
                 }
             }
         }
