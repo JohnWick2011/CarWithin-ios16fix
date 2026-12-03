@@ -1059,11 +1059,14 @@ final class NativeReceiver {
         }
     }
 
-    private static let logStamp = DateFormatter()
+    private static let logStamp: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter
+    }()
     private static let logStampLock = NSLock()
     private static func timestamp() -> String {
         logStampLock.lock(); defer { logStampLock.unlock() }
-        if logStamp.dateFormat.isEmpty { logStamp.dateFormat = "HH:mm:ss" }
         return logStamp.string(from: Date())
     }
     private func log(_ message: String) {
