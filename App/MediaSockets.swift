@@ -96,11 +96,9 @@ final class MediaTiming {
     private var lastRoundTrip: Double?
     var onLog: ((String) -> Void)?
     private let peerPort: UInt16
-    // AirPlay timing peers commonly use a monotonic uptime clock encoded with the NTP epoch,
-    // not Unix wall-clock time. Keep our local clock in the same monotonic domain.
-    private let origin = 2_208_988_800.0
-    private let monotonic = ProcessInfo.processInfo.systemUptime
-    private func now() -> Double { origin + ProcessInfo.processInfo.systemUptime - monotonic + offset }
+    // AirPlay timing peers commonly encode monotonic uptime using the NTP epoch,
+    // not Unix wall-clock time. Use this device's uptime in the same clock domain.
+    private func now() -> Double { 2_208_988_800.0 + ProcessInfo.processInfo.systemUptime + offset }
     func timestamp() -> UInt64 { Self.encode(now()).reduce(UInt64(0)) { ($0 << 8) | UInt64($1) } }
     var diagnosticSummary: String {
         let rtt = lastRoundTrip.map { String(format: "%.1fms", $0 * 1000) } ?? "n/a"
