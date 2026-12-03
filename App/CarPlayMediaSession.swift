@@ -243,6 +243,7 @@ final class CarPlayMediaSession {
         flushNightMode()
     }
     var timingDiagnosticSummary: String { timing?.diagnosticSummary ?? "时钟同步尚未初始化" }
+    var hasVideoStarted: Bool { videoPackets > 0 }
     var hasEventChannel: Bool { event != nil && eventCipher != nil }
     /// Full multitouch state: every slot is reported each time; missing slots report up.
     func touch(_ contacts: [CarPlayInfo.TouchContact]) {
