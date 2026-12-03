@@ -47,7 +47,7 @@ final class TestPatternVideoSource {
             VTSessionSetProperty(created, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
             VTSessionSetProperty(created, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: NSNumber(value: self.fps))
             VTSessionSetProperty(created, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: 1_200_000))
-            VTSessionSetProperty(created, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: self.fps as CFNumber)
+            VTSessionSetProperty(created, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: self.fps))
             let prepare = VTCompressionSessionPrepareToEncodeFrames(created)
             guard prepare == noErr else {
                 AppLog.shared.append("H.264 测试源准备编码失败：\(prepare)")
@@ -65,8 +65,7 @@ final class TestPatternVideoSource {
     }
 
     func stop() {
-        queue.async { [weak self] in
-            guard let self else { return }
+        queue.async { [self] in
             self.timer?.cancel()
             self.timer = nil
             if let session = self.session {
@@ -162,7 +161,7 @@ final class TestPatternVideoSource {
         let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
         guard let context = CGContext(data: base, width: width, height: height, bitsPerComponent: 8,
             bytesPerRow: bytesPerRow, space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return }
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)) else { return }
         let w = CGFloat(width), h = CGFloat(height)
         context.setFillColor(CGColor(red: 0.035, green: 0.075, blue: 0.105, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: w, height: h))
