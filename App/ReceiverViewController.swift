@@ -2162,6 +2162,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         refreshBrowserAddressLabels()
     }
 
+    /// Run once on initial presentation; do not wait for SSID lookup or other probes.
     /// Automatically perform the same action as tapping the home-screen
     /// “启动本机 CarPlay” button once when the main screen first appears.
     private func automaticallyTapStartButtonOnce() {
