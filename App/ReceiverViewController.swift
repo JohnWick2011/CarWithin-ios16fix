@@ -840,8 +840,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         sameDevice.onControlWaitTimedOut = { [weak self] message in
             guard let self, self.running, self.modeControl.selectedSegmentIndex == 1 else { return }
-            guard self.sameDeviceAttempts < 3 else {
-                self.log(CWL("控制连接连续失败 {1} 次，停止自动重试；请关闭再打开 Wi-Fi 后重试", [String(self.sameDeviceAttempts)]))
+            guard self.sameDeviceAttempts < 2 else {
+                self.log(CWL("控制连接连续失败 {1} 轮，停止自动重试；请关闭再打开 Wi-Fi 后重试", [String(self.sameDeviceAttempts)]))
                 self.statusLabel.text = CWL("CarPlay 控制连接未建立，请重新启动 Wi-Fi 后重试")
                 return
             }
@@ -849,9 +849,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             let rotated = ReceiverConfiguration.freshDeviceID()
             ReceiverConfiguration.adoptDeviceID(rotated)
             self.sameDevice.firstSendIncludesWiFi = false
-            self.log(CWL("{1} 自动重试第 {2}/3 次：更换配件标识并省略 0x4301 Wi-Fi 参数组（{3}）",
+            self.log(CWL("{1} 自动重试第 {2}/2 次：更换配件标识并省略 0x4301 Wi-Fi 参数组（{3}）",
                          [message, String(self.sameDeviceAttempts), rotated]))
             self.stop()
+            if self.sameDeviceAttempts == 2 {
+                let cleared = AirPlayCredentials.resetIdentity()
+                self.log(CWL("第二轮控制连接重试同时更换 AirPlay pi/pk：{1}", [cleared ? CWL("成功") : CWL("失败")]))
+                if !cleared {
+                    self.statusLabel.text = CWL("AirPlay 身份重置失败，请查看日志")
+                    return
+                }
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
                 guard let self, !self.running else { return }
                 self.restartingAutomatically = true
@@ -2476,9 +2484,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if wanted.fps != live.fps { changes.append("\(live.fps) → \(wanted.fps) FPS") }
         if wanted.codec != live.codec { changes.append("\(live.codec.displayName) → \(wanted.codec.displayName)") }
         if wanted.iconWidthMM != live.iconWidthMM { changes.append(CWL("图标大小")) }
-        guard !changes.isEmpty else { return }
+        guard !changes.isEmpty, autoRestartSwitch.isOn, autoRestarts < 2 else { return }
         lastScreenAdaptationRestart = now
-        restartCarPlay(reason: CWL("跟随主接收屏幕（{1}）", [String(describing: changes.joined(separator: "，"))]))
+        restartCarPlay(reason: CWL("跟随主接收屏幕（{1}）", [String(describing: changes.joined(separator: "，"))]),
+                       forPerformance: true)
     }
     private func browserStruggling(peer: String, reason: String) {
         log(CWL("浏览器 {1} 持续卡顿（{2}）", [String(describing: peer), String(describing: reason)]))
@@ -2500,6 +2509,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             guard autoRestarts < 2 else { return }
             autoRestarts += 1
         }
+        lastScreenAdaptationRestart = ProcessInfo.processInfo.systemUptime
         log(CWL("自动重启 CarPlay：{1}", [String(describing: reason)]))
         let keepScreen = reportedScreen, keepViewer = primaryViewer, level = lightLevel, count = autoRestarts
         stop()
