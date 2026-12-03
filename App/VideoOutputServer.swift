@@ -341,6 +341,72 @@ final class VideoOutputServer {
             }
             return
         }
+        if path == "/features" {
+            let query = URLComponents(string: rawTarget)?.queryItems ?? []
+            if let raw = query.first(where: { $0.name == "bit26" })?.value {
+                if raw == "off" || raw == "reset" { UserDefaults.standard.removeObject(forKey: "cw.bit26") }
+                else { UserDefaults.standard.set(raw == "1" || raw == "true", forKey: "cw.bit26") }
+            }
+            if let raw = query.first(where: { $0.name == "session" })?.value {
+                UserDefaults.standard.set(raw == "full", forKey: "cw.fullFeatures")
+            }
+            if let raw = query.first(where: { $0.name == "repair" })?.value {
+                UserDefaults.standard.set(raw == "1" || raw == "on", forKey: "cw.forgetControllers")
+            }
+            let forced = UserDefaults.standard.object(forKey: "cw.bit26").map { String(describing: $0) } ?? "unset"
+            let session = CarPlayInfo.fullSessionFeatures ? "full (proposed ∩ supported)" : "limited (viewAreas + required HEVC)"
+            let codec = UserDefaults.standard.string(forKey: "cw.codecOverride") ?? "configured"
+            let omit = CarPlayInfo.omitHEVCInfo ? "yes" : "no"
+            let body = "bit26=\(forced)\nsessionFeatures=\(session)\ncodecOverride=\(codec)\nomitHEVCInfo=\(omit)\ncodecDegradeStage=\(CarPlayInfo.codecDegradeStage)\n"
+                + "features(audio:false)=\(String(format: "0x%llx", CarPlayInfo.features(audio: false)))\n"
+                + "features(audio:true)=\(String(format: "0x%llx", CarPlayInfo.features(audio: true)))\n"
+            AppLog.shared.append("调试开关：\(body.replacingOccurrences(of: "\n", with: " "))")
+            sendHTTP(status: "200 OK", contentType: "text/plain; charset=utf-8", body: Data(body.utf8), to: client.connection) { [weak self, weak client] in
+                guard let self, let client else { return }; self.close(client, reason: nil)
+            }
+            return
+        }
+        if path == "/startdelay" {
+            let query = URLComponents(string: rawTarget)?.queryItems ?? []
+            if let raw = query.first(where: { $0.name == "ms" })?.value, let ms = Int(raw) {
+                UserDefaults.standard.set(max(0, min(ms, 15000)), forKey: "cw.startDelayMs")
+            }
+            let current = SameDeviceProbe.configuredStartDelayMs()
+            AppLog.shared.append("调试开关：startDelay=\(current) 毫秒")
+            sendHTTP(status: "200 OK", contentType: "text/plain; charset=utf-8",
+                     body: Data("startDelayMs=\(current)\n".utf8), to: client.connection) { [weak self, weak client] in
+                guard let self, let client else { return }; self.close(client, reason: nil)
+            }
+            return
+        }
+        if path == "/tune" {
+            let query = URLComponents(string: rawTarget)?.queryItems ?? []
+            let defaults = UserDefaults.standard
+            for item in query {
+                switch item.name {
+                case "delay":
+                    if let ms = item.value.flatMap(Int.init) { defaults.set(max(0, min(ms, 15000)), forKey: "cw.startDelayMs") }
+                case "wifi": defaults.set(item.value == "off" || item.value == "0", forKey: "cw.noWiFiGroup")
+                case "randomid": defaults.set(item.value == "1" || item.value == "on", forKey: "cw.randomDeviceID")
+                case "addr": defaults.set(item.value == "loopback", forKey: "cw.loopbackAddress")
+                case "gate": defaults.set(item.value == "0" || item.value == "off", forKey: "cw.noAccessoryGate")
+                case "resetpi":
+                    let ok = AirPlayCredentials.resetIdentity()
+                    AppLog.shared.append("调试开关：清空 AirPlay 接收端身份 \(ok ? "成功" : "失败")")
+                default: break
+                }
+            }
+            let body = "startDelayMs=\(SameDeviceProbe.configuredStartDelayMs())\n"
+                + "wifiGroup=\(defaults.bool(forKey: "cw.noWiFiGroup") ? "off" : "on")\n"
+                + "randomDeviceID=\(defaults.bool(forKey: "cw.randomDeviceID") ? 1 : 0)\n"
+                + "address=\(defaults.bool(forKey: "cw.loopbackAddress") ? "loopback" : "lan")\n"
+                + "accessoryGate=\(defaults.bool(forKey: "cw.noAccessoryGate") ? "off" : "on")\n"
+            AppLog.shared.append("调试开关：\(body.replacingOccurrences(of: "\n", with: " "))")
+            sendHTTP(status: "200 OK", contentType: "text/plain; charset=utf-8", body: Data(body.utf8), to: client.connection) { [weak self, weak client] in
+                guard let self, let client else { return }; self.close(client, reason: nil)
+            }
+            return
+        }
         if path == "/viewers" {
             let lines = clients.values.filter { $0.mode != .request }.sorted { $0.browserOrder < $1.browserOrder }.map { viewer -> String in
                 let age = viewer.lastHeartbeatAt.map { String(format: "%.1f", Date().timeIntervalSince($0)) } ?? "-"
