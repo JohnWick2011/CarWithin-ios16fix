@@ -103,8 +103,8 @@ final class TestPatternVideoSource {
                 let result = CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
                     description,
                     parameterSetIndex: index,
-                    parameterSetPointer: &pointer,
-                    parameterSetSize: &size,
+                    parameterSetPointerOut: &pointer,
+                    parameterSetSizeOut: &size,
                     parameterSetCountOut: &parameterCount,
                     nalUnitHeaderLengthOut: &headerLength
                 )
@@ -161,7 +161,7 @@ final class TestPatternVideoSource {
         let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
         guard let context = CGContext(data: base, width: width, height: height, bitsPerComponent: 8,
             bytesPerRow: bytesPerRow, space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)) else { return }
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue).rawValue) else { return }
         let w = CGFloat(width), h = CGFloat(height)
         context.setFillColor(CGColor(red: 0.035, green: 0.075, blue: 0.105, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: w, height: h))
