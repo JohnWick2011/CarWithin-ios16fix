@@ -96,7 +96,9 @@ final class MediaTiming {
     private var lastRoundTrip: Double?
     var onLog: ((String) -> Void)?
     private let peerPort: UInt16
-    private let origin = Date().timeIntervalSince1970 + 2_208_988_800
+    // AirPlay timing peers commonly use a monotonic uptime clock encoded with the NTP epoch,
+    // not Unix wall-clock time. Keep our local clock in the same monotonic domain.
+    private let origin = 2_208_988_800.0
     private let monotonic = ProcessInfo.processInfo.systemUptime
     private func now() -> Double { origin + ProcessInfo.processInfo.systemUptime - monotonic + offset }
     func timestamp() -> UInt64 { Self.encode(now()).reduce(UInt64(0)) { ($0 << 8) | UInt64($1) } }
@@ -160,9 +162,12 @@ final class MediaTiming {
                     self.lastRoundTrip = rtt
                     if !self.hasClockMapping {
                         let localUnix = Date().timeIntervalSince1970
+                        let localUptime = ProcessInfo.processInfo.systemUptime
                         let peerMidpoint = (t2 + t3) / 2
+                        let peerUptime = peerMidpoint - 2_208_988_800
+                        let uptimeDelta = peerUptime - localUptime
                         let raw = message.map { String(format: "%02x", $0) }.joined()
-                        self.onLog?("时钟同步：首次原始时间戳 t1=\(String(format: "%.6f", t1))，t2=\(String(format: "%.6f", t2))，t3=\(String(format: "%.6f", t3))，t4=\(String(format: "%.6f", t4))；peerMid=\(String(format: "%.6f", peerMidpoint))，localUnix=\(String(format: "%.6f", localUnix))，peer-unix=\(String(format: "%.3f", peerMidpoint - localUnix))s，peer-ntp=\(String(format: "%.3f", peerMidpoint - (localUnix + 2_208_988_800)))s，raw=\(raw)")
+                        self.onLog?("时钟同步：首次原始时间戳 t1=\(String(format: "%.6f", t1))，t2=\(String(format: "%.6f", t2))，t3=\(String(format: "%.6f", t3))，t4=\(String(format: "%.6f", t4))；peerMid=\(String(format: "%.6f", peerMidpoint))，peerUptime=\(String(format: "%.3f", peerUptime))s，localUptime=\(String(format: "%.3f", localUptime))s，uptimeDelta=\(String(format: "%.3f", uptimeDelta))s，localUnix=\(String(format: "%.3f", localUnix))，raw=\(raw)")
                         self.offset += sampleOffset
                         self.hasClockMapping = true
                         self.onLog?("时钟同步：已建立对端时钟映射，初始偏移=\(String(format: "%.3fms", sampleOffset * 1000))，RTT=\(String(format: "%.1fms", rtt * 1000))")
