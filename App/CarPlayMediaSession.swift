@@ -33,7 +33,8 @@ final class CarPlayMediaSession {
     private var eventParser = RTSPParser(allowResponses: true)
     private var screen: ScreenStream?
     private var screenConnectionID: UInt64?
-    private var cseq = 0
+    // Event-channel sequence numbers start at zero, independently of RTSP control CSeq.
+    private var cseq = -1
     private var videoPackets = 0
     private var videoBytes = 0
     private(set) var videoSourceID: UUID?
@@ -234,8 +235,9 @@ final class CarPlayMediaSession {
             for request in try self.eventParser.append(cipher.receive(bytes)) {
                 if request.method.hasPrefix("RTSP/") || request.method.hasPrefix("HTTP/") {
                     if request.target != "200" {
-                        self.onLog?(CWL("iPhone 拒绝了事件命令（状态 {1}，CSeq {2}）",
-                                        [String(describing: request.target), String(describing: request.headers["cseq"] ?? "?")]))
+                        self.onLog?(CWL("事件通道收到响应：协议 {1}，状态 {2}，CSeq {3}，头字段 {4}",
+                            [request.method, request.target, request.headers["cseq"] ?? "缺失",
+                             request.headers.keys.sorted().joined(separator: ",")]))
                     }
                     continue
                 }
@@ -292,7 +294,7 @@ final class CarPlayMediaSession {
         do {
             let body = try PropertyListSerialization.data(fromPropertyList: command, format: .binary, options: 0)
             cseq += 1
-            let header = "POST /command RTSP/1.0\r\nContent-Type: application/x-apple-binary-plist\r\nContent-Length: \(body.count)\r\nCSeq: \(cseq)\r\n\r\n"
+            let header = "POST /command RTSP/1.0\r\nX-Apple-ProtocolVersion: 1\r\nContent-Type: application/x-apple-binary-plist\r\nContent-Length: \(body.count)\r\nCSeq: \(cseq)\r\nUser-Agent: AirPlay/690.7.1\r\n\r\n"
             try event.send(eventCipher.encrypt(Data(header.utf8) + body))
             return true
         } catch {
