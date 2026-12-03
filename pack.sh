@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 APP="build/source/Release-iphoneos/TDSCarKit.app"
-IPA="CarWithin-1.0.5-fixed.ipa"
+IPA="CarWithin-1.0.8-ios16fix.ipa"
 
 [ -d "$APP" ] || { echo "没有编译产物，先运行 ./build.sh"; exit 1; }
 
@@ -18,7 +18,7 @@ find out -name "__MACOSX" -type d -prune -exec rm -rf {} +
 # 把 Wi-Fi 相关授权预签进二进制：TrollStore 装机时会读出并原样保留（它用 SecCodeCopySigningInformation
 # 取 entitlements，再 ldid 重签）。不加这一步，App 拿不到 wifi-info / wifi.manager-access，
 # 三条读取当前 Wi-Fi 的来源会全部返回空。
-codesign --force --sign - --entitlements Tools/CarWithin.entitlements "out/Payload/TDSCarKit.app"
+codesign --force --sign - --entitlements App/TDSCarKit.entitlements "out/Payload/TDSCarKit.app"
 
 ( cd out && zip -qry "../$IPA" Payload )
 
