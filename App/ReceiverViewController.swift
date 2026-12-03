@@ -1728,7 +1728,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             WiFiInfo.fetchWithHotspotAPI { hotspot in
                 let snapshot = hotspot ?? lowLevel.snapshot
                 DispatchQueue.main.async {
-                    guard let self else { return }; self.fetchingNetwork = false
+                    self.fetchingNetwork = false
                     guard !self.running, !self.ssidField.isFirstResponder, !self.passwordField.isFirstResponder,
                           self.ssidField.text == previousSSID, self.activeWiFiForm == form, !self.waitingForNetwork else { return }
                     lowLevel.notes.forEach { self.log($0) }
