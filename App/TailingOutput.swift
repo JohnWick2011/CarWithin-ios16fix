@@ -1,6 +1,12 @@
 import Foundation
 import CoreImage
 import ImageIO
+
+/// Explicitly transfers ownership of a pixel buffer into the JPEG worker queue.
+private final class TailingPixelBufferBox: @unchecked Sendable {
+    let buffer: CVPixelBuffer
+    init(_ buffer: CVPixelBuffer) { self.buffer = buffer }
+}
 #if DEBUG
 import Darwin
 #endif
@@ -229,7 +235,8 @@ final class TailingOutputSession: @unchecked Sendable {
         guard !closed, !failed, !encoding, now - lastEncode >= 1.0 / 20 else { condition.unlock(); return }
         encoding = true; lastEncode = now
         condition.unlock()
-        jpegQueue.async { [self] in
+        let pixelBufferBox = TailingPixelBufferBox(buffer)
+        jpegQueue.async { [self, pixelBufferBox] in
             #if DEBUG
             let startedAt = ProcessInfo.processInfo.systemUptime
             #endif
@@ -241,7 +248,7 @@ final class TailingOutputSession: @unchecked Sendable {
             }
             guard isActive else { return }
             autoreleasepool {
-                let source = CIImage(cvPixelBuffer: buffer)
+                let source = CIImage(cvPixelBuffer: pixelBufferBox.buffer)
                 let bounds = CGRect(x: 0, y: 0, width: 480, height: 272)
                 let scale = min(bounds.width / source.extent.width, bounds.height / source.extent.height)
                 let scaled = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
