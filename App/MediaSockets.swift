@@ -151,14 +151,16 @@ final class MediaTiming {
                 let rtt = (t4 - t1) - (t3 - t2)
                 let sampleOffset = ((t2 - t1) + (t3 - t4)) / 2
                 if rtt >= 0, rtt < 1 {
+                    // RTT remains useful even when the peer's timestamp epoch/layout is invalid.
+                    self.lastRoundTrip = rtt
                     // A peer timestamp with a different epoch or malformed fields can otherwise
                     // shift every media timestamp by years. A real LAN clock correction should
                     // be small; reject implausible samples instead of poisoning the session clock.
                     if abs(sampleOffset) <= 5 {
                         self.offset += sampleOffset
-                        self.lastRoundTrip = rtt
                     } else if self.receivedResponses == 0 || self.receivedResponses % 10 == 9 {
-                        self.onLog?("时钟同步：忽略异常时间偏移样本 \(String(format: "%.3fms", sampleOffset * 1000))；RTT=\(String(format: "%.1fms", rtt * 1000))，未调整本机时钟")
+                        let raw = message.map { String(format: "%02x", $0) }.joined()
+                        self.onLog?("时钟同步：忽略异常偏移；sample=\(String(format: "%.3fms", sampleOffset * 1000))，RTT=\(String(format: "%.1fms", rtt * 1000))，t1=\(String(format: "%.6f", t1))，t2=\(String(format: "%.6f", t2))，t3=\(String(format: "%.6f", t3))，t4=\(String(format: "%.6f", t4))，response=\(raw)")
                     }
                 }
                 self.receivedResponses += 1
