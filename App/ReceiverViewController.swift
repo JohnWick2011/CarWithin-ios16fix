@@ -88,11 +88,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let transportProbeButton = UIButton(type: .system)
     private let orientationControl = ChoiceMenu(items: [CWL("横屏"), CWL("竖屏")])
     private let wifiPathMonitor = NWPathMonitor(requiredInterfaceType: .wifi)
-    private var wifiPathIsSatisfied = false
-    private var automaticWiFiStartTask: DispatchWorkItem?
-    private var automaticWiFiStartGeneration = UUID()
-    private var automaticWiFiStartProbeInProgress = false
-    private var automaticWiFiStartAttempted = false
+    private var didAutomaticallyTapStartButton = false
     private var networkStartupTask: Task<Void, Never>?
     private var waitingForNetwork = false
     private var networkRestartCount = 0
@@ -510,7 +506,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         if !running { modeChanged() }
-        scheduleAutomaticWiFiStart()
+        automaticallyTapStartButtonOnce()
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             self?.checkForUpdates(manual: false)
         }
@@ -1071,20 +1067,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             refreshScreenMenu()
         }
         #endif
-        wifiPathMonitor.pathUpdateHandler = { [weak self] path in
-            DispatchQueue.main.async {
-                guard let self else { return }
-                let connectedToWiFi = path.status == .satisfied && path.usesInterfaceType(.wifi)
-                self.wifiPathIsSatisfied = connectedToWiFi
-                self.refreshNetworkAddresses()
-                if connectedToWiFi {
-                    self.scheduleAutomaticWiFiStart()
-                } else {
-                    self.automaticWiFiStartGeneration = UUID()
-                    self.automaticWiFiStartTask?.cancel()
-                    self.automaticWiFiStartTask = nil
-                }
-            }
+        wifiPathMonitor.pathUpdateHandler = { [weak self] _ in
+            DispatchQueue.main.async { self?.refreshNetworkAddresses() }
         }
         wifiPathMonitor.start(queue: DispatchQueue(label: "CarWithin.wifiPath"))
         loadIdentity()
@@ -1109,7 +1093,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     deinit {
         instrumentAutoStartTimer?.invalidate()
-        automaticWiFiStartTask?.cancel()
         wifiPathMonitor.cancel()
         networkStartupTask?.cancel()
     }
@@ -2179,73 +2162,25 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         refreshBrowserAddressLabels()
     }
 
-    /// Start the local CarPlay session once per app launch, after Wi-Fi has remained available.
-    /// The live SSID must match the saved preset so a different Wi-Fi network cannot trigger
-    /// a session with stale credentials.
-    private func scheduleAutomaticWiFiStart() {
-        guard wifiPathIsSatisfied, !automaticWiFiStartAttempted,
-              !automaticWiFiStartProbeInProgress, automaticWiFiStartTask == nil,
-              !running, !waitingForNetwork, modeControl.selectedSegmentIndex == 1,
-              identity != nil, UIApplication.shared.applicationState == .active,
-              navigationController?.topViewController === self,
-              presentedViewController == nil, activeWiFiForm == nil else { return }
-
-        let task = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.automaticWiFiStartTask = nil
-            self.probeCurrentWiFiAndStartCarPlay()
-        }
-        automaticWiFiStartTask = task
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: task)
-    }
-
-    private func probeCurrentWiFiAndStartCarPlay() {
-        guard wifiPathIsSatisfied, !automaticWiFiStartAttempted,
-              !automaticWiFiStartProbeInProgress, !running, !waitingForNetwork,
-              modeControl.selectedSegmentIndex == 1, identity != nil,
-              UIApplication.shared.applicationState == .active,
-              navigationController?.topViewController === self,
-              presentedViewController == nil, activeWiFiForm == nil else { return }
-
-        let expectedSSID = (ssidField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !expectedSSID.isEmpty else {
-            log(CWL("检测到 Wi-Fi 已连接，但尚未配置 Wi-Fi 预设；跳过自动启动"))
-            return
-        }
-        guard openNetworkSwitch.isOn || !(passwordField.text ?? "").isEmpty else {
-            statusLabel.text = CWL("已连接 Wi-Fi，但未找到该网络已保存的密码，请先补充 Wi-Fi 配置")
-            log(CWL("自动启动已跳过：Wi-Fi「{1}」没有可用密码", [expectedSSID]))
-            return
-        }
-
-        automaticWiFiStartProbeInProgress = true
-        let generation = automaticWiFiStartGeneration
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let lowLevel = WiFiInfo.current()
-            WiFiInfo.fetchWithHotspotAPI { hotspot in
-                let snapshot = hotspot ?? lowLevel.snapshot
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
-                    self.automaticWiFiStartProbeInProgress = false
-                    guard generation == self.automaticWiFiStartGeneration,
-                          self.wifiPathIsSatisfied, !self.automaticWiFiStartAttempted,
-                          !self.running, !self.waitingForNetwork,
-                          self.modeControl.selectedSegmentIndex == 1,
-                          UIApplication.shared.applicationState == .active,
-                          self.navigationController?.topViewController === self,
-                          self.presentedViewController == nil, self.activeWiFiForm == nil else { return }
-                    lowLevel.notes.forEach { self.log($0) }
-                    guard let snapshot, snapshot.ssid == expectedSSID else {
-                        let detected = snapshot?.ssid ?? CWL("无法读取")
-                        self.log(CWL("当前 Wi-Fi 为「{1}」，与已配置预设「{2}」不一致；暂不自动启动 CarPlay",
-                                     [String(describing: detected), expectedSSID]))
-                        return
-                    }
-                    self.automaticWiFiStartAttempted = true
-                    self.log(CWL("已确认连接 Wi-Fi「{1}」，自动启动本机 CarPlay", [expectedSSID]))
-                    self.toggleReceiver()
-                }
+    /// Automatically perform the same action as tapping the home-screen
+    /// “启动本机 CarPlay” button once when the main screen first appears.
+    private func automaticallyTapStartButtonOnce() {
+        guard !didAutomaticallyTapStartButton else { return }
+        didAutomaticallyTapStartButton = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self,
+                  UIApplication.shared.applicationState == .active,
+                  self.presentedViewController == nil else { return }
+            // The local CarPlay button is segment 1. Select it first on iPad too,
+            // where the mode selector is hidden and otherwise defaults to segment 0.
+            self.modeControl.selectedSegmentIndex = 1
+            self.modeChanged()
+            guard self.startButton.isEnabled else {
+                self.log(CWL("App 自动启动：启动本机 CarPlay 按钮当前不可用，请检查 MFi 身份"))
+                return
             }
+            self.log(CWL("App 已打开，自动点击「启动本机 CarPlay」按钮"))
+            self.startButton.sendActions(for: .touchUpInside)
         }
     }
 
