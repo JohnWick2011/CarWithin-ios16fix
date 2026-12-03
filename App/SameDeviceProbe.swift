@@ -19,7 +19,8 @@ final class SameDeviceProbe {
     private var requested = false
     private var controlConnected = false
     private var expectsLocalControl = true
-    // Keep the iAP2 0x4301 request behind the actual AirPlay Bonjour announcement.
+    // Preserve the verified iOS 16 flow: send 0x4301 immediately without waiting for Bonjour.
+    private static let bypassBonjourStartGate = true
     private var bonjourReady = false
     private var bonjourAt: TimeInterval?
     private var pendingStart: ReceiverConfiguration?
@@ -94,7 +95,7 @@ final class SameDeviceProbe {
         guard active, !controlConnected else { return }
         if let pendingStart {
             attemptStart(pendingStart, generation: generation)
-        } else if requested, !resentAfterBonjour, !UserDefaults.standard.bool(forKey: "cw.noBonjourStartGate"), let configuration {
+        } else if requested, !resentAfterBonjour, !Self.bypassBonjourStartGate, let configuration {
             resentAfterBonjour = true
             onLog?(CWL("AirPlay 服务通告完成，补发一次 0x4301"))
             do { try requestSession(configuration, includeWiFi: firstSendIncludesWiFi) }
@@ -104,8 +105,8 @@ final class SameDeviceProbe {
 
     private func attemptStart(_ configuration: ReceiverConfiguration, generation run: UUID) {
         guard active, generation == run, !controlConnected else { return }
-        if UserDefaults.standard.bool(forKey: "cw.noBonjourStartGate") {
-            onLog?(CWL("实验模式：不等待 AirPlay Bonjour，直接发送 0x4301"))
+        if Self.bypassBonjourStartGate {
+            onLog?(CWL("默认策略：不等待 AirPlay Bonjour，直接发送 0x4301"))
             beginStart(configuration, generation: run)
             return
         }
@@ -163,10 +164,10 @@ final class SameDeviceProbe {
             // The Bonjour-bypass experiment has demonstrated a late loopback TCP
             // connect (~26 s after 0x4301). Keep this accessory identity/listener
             // alive long enough to observe the RTSP handshake before rotating it.
-            let waitDuration: TimeInterval = UserDefaults.standard.bool(forKey: "cw.noBonjourStartGate")
+            let waitDuration: TimeInterval = Self.bypassBonjourStartGate
                 ? max(controlWait, 30) : controlWait
             if waitDuration > controlWait {
-                onLog?(CWL("实验模式：控制连接等待延长至 {1} 秒，期间不轮换配件标识",
+                onLog?(CWL("默认策略：控制连接等待延长至 {1} 秒，期间不轮换配件标识",
                             [String(describing: Int(waitDuration))]))
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + waitDuration) { [weak self] in
