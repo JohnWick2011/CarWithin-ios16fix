@@ -4146,7 +4146,13 @@ extension ReceiverViewController {
         let automatic = SettingsSection(CWL("仪表自动启动（实验）"), footer: CWL("默认关闭。当前仅支持春风 5/6.2 寸：App 在前台、未运行且不在设置页面时，核对 PXC 投屏探测应答后启动。需先加入仪表 Wi-Fi 并填好本机 CarPlay 网络设置；不是后台唤醒。手动停止后，当前地址不再自动启动，可关闭再开启此开关重试。"), [
             .control(CWL("检测到春风仪表自动启动"), icon: ("bolt.car.fill", .systemOrange), instrumentAutoStartSwitch)
         ])
-        var sections = [automatic, SettingsSection(CWL("实验性功能"), footer: CWL("检查这台 iPhone 是否允许 App 发布本机 iAP2 配件端点（本机 CarPlay 的前提）。CarPlay 运行中不能测试。"), [
+        let noBonjourStartGate = UISwitch()
+        noBonjourStartGate.isOn = UserDefaults.standard.bool(forKey: "cw.noBonjourStartGate")
+        noBonjourStartGate.addAction(UIAction { control in
+            UserDefaults.standard.set((control as? UISwitch)?.isOn ?? false, forKey: "cw.noBonjourStartGate")
+        }, for: .valueChanged)
+        var sections = [automatic, SettingsSection(CWL("实验性功能"), footer: CWL("仅用于排查 iOS 16 本机 CarPlay：开启后，收到 0x4300 即直接发送 0x4301，不等待 AirPlay Bonjour 注册；关闭则恢复原流程。每次只改这一项做 A/B 测试。"), [
+            .control(CWL("0x4301 不等待 Bonjour"), icon: ("antenna.radiowaves.left.and.right", .systemOrange), noBonjourStartGate),
             .action(CWL("测试本机传输能力"), icon: ("checkmark.shield.fill", .systemPink), detail: { [unowned self] in self.statusLabel.text }) { [unowned self] in
                 self.testSameDeviceTransport()
             }
