@@ -88,6 +88,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let transportProbeButton = UIButton(type: .system)
     private let orientationControl = ChoiceMenu(items: [CWL("横屏"), CWL("竖屏")])
     private let wifiPathMonitor = NWPathMonitor(requiredInterfaceType: .wifi)
+    /// The Wi-Fi path can become satisfied before the interface has finished settling.
+    /// Do not publish a new CarPlay accessory until the path and its IPv4 address are stable.
+    private var wifiPathSatisfied = false
+    private var wifiPathUpdatedAt: TimeInterval = 0
     private var networkStartupTask: Task<Void, Never>?
     private var waitingForNetwork = false
     private var networkRestartCount = 0
@@ -1062,8 +1066,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             refreshScreenMenu()
         }
         #endif
-        wifiPathMonitor.pathUpdateHandler = { [weak self] _ in
-            DispatchQueue.main.async { self?.refreshNetworkAddresses() }
+        wifiPathMonitor.pathUpdateHandler = { [weak self] path in
+            let satisfied = path.status == .satisfied && path.usesInterfaceType(.wifi)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.wifiPathSatisfied = satisfied
+                self.wifiPathUpdatedAt = ProcessInfo.processInfo.systemUptime
+                self.refreshNetworkAddresses()
+                self.log(CWL("Wi-Fi 网络路径更新：状态={1}，Wi-Fi={2}，IPv4={3}",
+                    [String(describing: path.status == .satisfied ? "satisfied" : "unsatisfied"),
+                     String(describing: path.usesInterfaceType(.wifi)),
+                     String(describing: ReceiverConfiguration.wifiIPv4Address() ?? "无")]))
+            }
         }
         wifiPathMonitor.start(queue: DispatchQueue(label: "CarWithin.wifiPath"))
         loadIdentity()
@@ -1867,6 +1881,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         updateCheckTask?.cancel()
         view.endEditing(true)
         refreshNetworkAddresses()
+        if modeControl.selectedSegmentIndex == 1,
+           (!isWiFiPathReady || localCarPlayAddress == nil) {
+            log(CWL("启动前等待 Wi-Fi 链路稳定：路径就绪={1}，IPv4={2}",
+                    [String(isWiFiPathReady), String(describing: localCarPlayAddress ?? "无")]))
+            waitForLocalNetwork(waitingForVehicle: beginVehicleProjection())
+            return
+        }
         let channel = UInt8(channelField.text ?? "") ?? 36
         guard (1...196).contains(channel) else {
             revealSettings(); statusLabel.text = CWL("兼容信道请输入 1–196，或留空使用默认值 36。"); return
@@ -2157,6 +2178,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         refreshBrowserAddressLabels()
     }
 
+    private var isWiFiPathReady: Bool {
+        wifiPathSatisfied && wifiPathUpdatedAt > 0 &&
+            ProcessInfo.processInfo.systemUptime - wifiPathUpdatedAt >= 1.0
+    }
+
     private func waitForLocalNetwork(waitingForVehicle: Bool) {
         waitingForNetwork = true
         modeControl.isEnabled = false
@@ -2168,11 +2194,24 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         networkStartupTask?.cancel()
         networkStartupTask = Task { [weak self] in
             var candidate: String?
-            for _ in 0..<(waitingForVehicle ? 120 : 20) {
+            var stableSamples = 0
+            // Give iOS up to 60 seconds to finish Wi-Fi association and DHCP.
+            for _ in 0..<120 {
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 guard !Task.isCancelled, let self else { return }
                 let address = self.localCarPlayAddress
-                if let address, address == candidate, UIApplication.shared.applicationState == .active {
+                if address != candidate {
+                    candidate = address
+                    stableSamples = 0
+                }
+                if self.isWiFiPathReady, address != nil {
+                    stableSamples += 1
+                } else {
+                    stableSamples = 0
+                }
+                if stableSamples >= 3, UIApplication.shared.applicationState == .active {
+                    self.log(CWL("Wi-Fi 路径与 IPv4 已连续稳定 1.5 秒，开始启动 CarPlay（{1}）",
+                                 [String(describing: address!)]))
                     self.waitingForNetwork = false
                     self.modeControl.isEnabled = true
                     self.setEditing(true)
@@ -2181,7 +2220,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     self.restartingAutomatically = false
                     return
                 }
-                candidate = address
             }
             guard let self else { return }
             self.stop()
