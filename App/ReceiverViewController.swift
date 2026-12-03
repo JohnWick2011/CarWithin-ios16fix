@@ -93,6 +93,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var networkRestartCount = 0
     /// Reference recovery ladder: at most three attempts after a silent start/TEARDOWN.
     private var sameDeviceAttempts = 0
+    private var controlWaitRetries = 0
+    private var retryAccessoryRound = 0
     private var silentRestarts = 0
     private var liveControlPort: UInt16?
     private var networkSelfTest: NetworkSelfTest?
@@ -834,25 +836,26 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         receiver.onLog = { [weak self] in self?.log($0) }; bluetooth.onLog = { [weak self] in self?.log($0) }
         receiver.onControlConnected = { [weak self] in
             guard let self else { return }
-            self.sameDeviceAttempts = 0
+            self.controlWaitRetries = 0
             self.sameDevice.firstSendIncludesWiFi = true
             self.sameDevice.didConnectControl()
         }
         sameDevice.onControlWaitTimedOut = { [weak self] message in
             guard let self, self.running, self.modeControl.selectedSegmentIndex == 1 else { return }
-            guard self.sameDeviceAttempts < 2 else {
-                self.log(CWL("控制连接连续失败 {1} 轮，停止自动重试；请关闭再打开 Wi-Fi 后重试", [String(self.sameDeviceAttempts)]))
+            guard self.controlWaitRetries < 2 else {
+                self.log(CWL("控制连接连续失败 {1} 轮，停止自动重试；请关闭再打开 Wi-Fi 后重试", [String(self.controlWaitRetries)]))
                 self.statusLabel.text = CWL("CarPlay 控制连接未建立，请重新启动 Wi-Fi 后重试")
                 return
             }
-            self.sameDeviceAttempts += 1
+            self.controlWaitRetries += 1
+            self.retryAccessoryRound += 1
             let rotated = ReceiverConfiguration.freshDeviceID()
             ReceiverConfiguration.adoptDeviceID(rotated)
             self.sameDevice.firstSendIncludesWiFi = false
             self.log(CWL("{1} 自动重试第 {2}/2 次：更换配件标识并省略 0x4301 Wi-Fi 参数组（{3}）",
-                         [message, String(self.sameDeviceAttempts), rotated]))
+                         [message, String(self.controlWaitRetries), rotated]))
             self.stop()
-            if self.sameDeviceAttempts == 2 {
+            if self.controlWaitRetries == 2 {
                 let cleared = AirPlayCredentials.resetIdentity()
                 self.log(CWL("第二轮控制连接重试同时更换 AirPlay pi/pk：{1}", [cleared ? CWL("成功") : CWL("失败")]))
                 if !cleared {
@@ -1850,6 +1853,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if !restartingAutomatically {
             networkRestartCount = 0
             sameDeviceAttempts = 0
+            controlWaitRetries = 0
+            retryAccessoryRound = 0
             silentRestarts = 0
             sameDevice.firstSendIncludesWiFi = true
             CarPlayInfo.resetRuntimeOverrides()
@@ -1939,9 +1944,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                                       codec: CarPlayInfo.effectiveCodec(config.videoCodec), iconWidthMM: config.widthPhysicalMM)
             updateVideoAspect()
             guard saveSettings(config) else { stopVehicleProjection(); return }
-            if sameDeviceAttempts > 0 {
-                config.name = Self.retryAccessoryName(config.name, round: sameDeviceAttempts)
-                config.port = Self.retryControlPort(round: sameDeviceAttempts)
+            if retryAccessoryRound > 0 {
+                config.name = Self.retryAccessoryName(config.name, round: retryAccessoryRound)
+                config.port = Self.retryControlPort(round: retryAccessoryRound)
                 log(CWL("自动重试使用新配件名「{1}」和 RTSP 端口 {2}",
                         [String(describing: config.name), String(describing: config.port)]))
             }
@@ -1966,11 +1971,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             silentRestarts = 0
             receiver.onControlSilent = { [weak self] in
                 guard let self, self.running, self.localStartupID == startupID else { return }
-                guard self.silentRestarts < 2 else {
-                    self.log(CWL("控制面静默后已自动重建 2 次，停止继续重试"))
+                guard self.silentRestarts < 2, self.sameDeviceAttempts < 3 else {
+                    self.log(CWL("控制面静默后自动重建次数已达到上限，停止继续重试"))
                     return
                 }
                 self.silentRestarts += 1
+                self.sameDeviceAttempts += 1
+                self.retryAccessoryRound += 1
                 self.restartCarPlay(reason: CWL("iPhone 控制面静默，自动重建第 {1}/2 次", [String(self.silentRestarts)]))
             }
             receiver.onSessionTornDown = { [weak self] in
@@ -1999,6 +2006,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     return
                 }
                 self.sameDeviceAttempts += 1
+                self.retryAccessoryRound += 1
                 let rotated = ReceiverConfiguration.freshDeviceID()
                 ReceiverConfiguration.adoptDeviceID(rotated)
                 self.sameDevice.firstSendIncludesWiFi = false
