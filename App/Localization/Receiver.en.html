@@ -476,8 +476,9 @@ function trim(force){
  const b=source.buffered;if(!b.length)return false;
  const start=b.start(0),now=video.currentTime;let cut=null;
  // Only cut up to a keyframe that stays in the buffer; everything after it decodes on its own.
- for(const k of keyTimes)if(k<=now-(force?0.05:1))cut=k;
- if(cut===null||cut-start<(force?0.1:4))return false;
+ // Stay well clear of the playhead: removing the displayed frame can detach Safari's renderer.
+ for(const k of keyTimes)if(k<=now-(force?0.05:4))cut=k;
+ if(cut===null||cut-start<(force?0.1:8))return false;
  // Half a frame of margin: cut is a float sum and must never land past the IDR's own timestamp.
  source.remove(start,cut-frameSeconds/2);keyTimes=keyTimes.filter(k=>k>=cut);return true;
 }
