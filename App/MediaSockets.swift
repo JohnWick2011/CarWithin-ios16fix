@@ -87,6 +87,9 @@ final class MediaTiming {
     private var timer: DispatchSourceTimer?
     private var pending: Data?
     private var offset: Double = 0
+    // AirPlay's peer clock may be monotonic/session-relative rather than wall-clock time.
+    // The first valid NTP exchange establishes the mapping, even if its absolute offset is large.
+    private var hasClockMapping = false
     private var sentRequests = 0
     private var receivedRequests = 0
     private var receivedResponses = 0
@@ -150,17 +153,22 @@ final class MediaTiming {
                 let t1 = Self.decode(pending), t2 = Self.decode(message.subdata(in: 16..<24)), t3 = Self.decode(message.suffix(8)), t4 = self.now()
                 let rtt = (t4 - t1) - (t3 - t2)
                 let sampleOffset = ((t2 - t1) + (t3 - t4)) / 2
-                if rtt >= 0, rtt < 1 {
-                    // RTT remains useful even when the peer's timestamp epoch/layout is invalid.
+                if rtt >= 0, rtt < 1, sampleOffset.isFinite {
+                    // RTT validates packet timing, not the absolute clock epoch. AirPlay peers
+                    // can expose a monotonic clock whose origin differs from our NTP wall clock
+                    // by decades. The first matched exchange must establish that clock mapping.
                     self.lastRoundTrip = rtt
-                    // A peer timestamp with a different epoch or malformed fields can otherwise
-                    // shift every media timestamp by years. A real LAN clock correction should
-                    // be small; reject implausible samples instead of poisoning the session clock.
-                    if abs(sampleOffset) <= 5 {
+                    if !self.hasClockMapping {
+                        self.offset += sampleOffset
+                        self.hasClockMapping = true
+                        self.onLog?("时钟同步：已建立对端时钟映射，初始偏移=\\(String(format: "%.3fms", sampleOffset * 1000))，RTT=\\(String(format: "%.1fms", rtt * 1000))")
+                    } else if abs(sampleOffset) <= 5 {
+                        // now() already includes the current mapping, so later NTP samples
+                        // are small corrections and are accumulated onto the existing offset.
                         self.offset += sampleOffset
                     } else if self.receivedResponses == 0 || self.receivedResponses % 10 == 9 {
                         let raw = message.map { String(format: "%02x", $0) }.joined()
-                        self.onLog?("时钟同步：忽略异常偏移；sample=\(String(format: "%.3fms", sampleOffset * 1000))，RTT=\(String(format: "%.1fms", rtt * 1000))，t1=\(String(format: "%.6f", t1))，t2=\(String(format: "%.6f", t2))，t3=\(String(format: "%.6f", t3))，t4=\(String(format: "%.6f", t4))，response=\(raw)")
+                        self.onLog?("时钟同步：忽略映射后的异常偏移；sample=\\(String(format: "%.3fms", sampleOffset * 1000))，RTT=\\(String(format: "%.1fms", rtt * 1000))，t1=\\(String(format: "%.6f", t1))，t2=\\(String(format: "%.6f", t2))，t3=\\(String(format: "%.6f", t3))，t4=\\(String(format: "%.6f", t4))，response=\\(raw)")
                     }
                 }
                 self.receivedResponses += 1
