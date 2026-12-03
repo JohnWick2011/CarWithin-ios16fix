@@ -257,7 +257,7 @@ final class SameDeviceProbe {
             if controlConnected || (!expectsLocalControl && requested) { requested = true; return }
             guard !requested, pendingStart == nil else { return }
             pendingStart = configuration
-            scheduleStart(configuration, generation: generation)
+            attemptStart(configuration, generation: generation)
         default: onLog?(String(format: CWL("未处理的配件消息 0x%04X"), message.id))
         }
     }
