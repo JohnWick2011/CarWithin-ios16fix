@@ -320,7 +320,7 @@ final class VideoOutputServer {
         // Diagnostic endpoints are independent of the video/HLS pipeline and remain useful
         // while the browser is waiting for a keyframe.
         if path == "/log" || path == "/log.txt" {
-            let tail = URLComponents(string: rawTarget)?.queryItems?.first(where: { $0.name == "tail" })?.value.flatMap(Int.init)
+            let tail = URLComponents(string: rawTarget)?.queryItems?.first(where: { $0.name == "tail" })?.value.flatMap(Int.init).map { max(0, min($0, 3000)) }
             let body = Data(AppLog.shared.text(tail: tail).utf8)
             sendHTTP(status: "200 OK", contentType: "text/plain; charset=utf-8", body: body, to: client.connection) { [weak self, weak client] in
                 guard let self, let client else { return }; self.close(client, reason: nil)
@@ -344,14 +344,18 @@ final class VideoOutputServer {
         if path == "/features" {
             let query = URLComponents(string: rawTarget)?.queryItems ?? []
             if let raw = query.first(where: { $0.name == "bit26" })?.value {
-                if raw == "off" || raw == "reset" { UserDefaults.standard.removeObject(forKey: "cw.bit26") }
-                else { UserDefaults.standard.set(raw == "1" || raw == "true", forKey: "cw.bit26") }
+                if raw == "off" || raw == "0" { UserDefaults.standard.set(false, forKey: "cw.bit26") }
+                else if raw == "reset" { UserDefaults.standard.removeObject(forKey: "cw.bit26") }
+                else { UserDefaults.standard.set(raw == "1" || raw == "true" || raw == "on", forKey: "cw.bit26") }
             }
             if let raw = query.first(where: { $0.name == "session" })?.value {
                 UserDefaults.standard.set(raw == "full", forKey: "cw.fullFeatures")
             }
-            if let raw = query.first(where: { $0.name == "repair" })?.value {
-                UserDefaults.standard.set(raw == "1" || raw == "on", forKey: "cw.forgetControllers")
+            let repairValue = query.first(where: { $0.name == "forceRepair" })?.value
+                ?? query.first(where: { $0.name == "repair" })?.value
+            if repairValue == "1" || repairValue == "on" {
+                let ok = AirPlayCredentials.resetIdentity()
+                AppLog.shared.append("调试开关：forceRepair 重置 AirPlay 身份与控制端配对记录 \(ok ? "成功" : "失败")")
             }
             let forced = UserDefaults.standard.object(forKey: "cw.bit26").map { String(describing: $0) } ?? "unset"
             let session = CarPlayInfo.fullSessionFeatures ? "full (proposed ∩ supported)" : "limited (viewAreas + required HEVC)"
