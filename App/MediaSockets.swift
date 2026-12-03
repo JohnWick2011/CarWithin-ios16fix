@@ -154,11 +154,15 @@ final class MediaTiming {
                 let rtt = (t4 - t1) - (t3 - t2)
                 let sampleOffset = ((t2 - t1) + (t3 - t4)) / 2
                 if rtt >= 0, rtt < 1, sampleOffset.isFinite {
-                    // RTT validates packet timing, not the absolute clock epoch. AirPlay peers
-                    // can expose a monotonic clock whose origin differs from our NTP wall clock
-                    // by decades. The first matched exchange must establish that clock mapping.
+                    // RTT validates packet timing, not the absolute clock epoch. Capture the
+                    // first exchange before applying any mapping so the peer's raw timebase can
+                    // be identified independently of our later offset correction.
                     self.lastRoundTrip = rtt
                     if !self.hasClockMapping {
+                        let localUnix = Date().timeIntervalSince1970
+                        let peerMidpoint = (t2 + t3) / 2
+                        let raw = message.map { String(format: "%02x", $0) }.joined()
+                        self.onLog?("时钟同步：首次原始时间戳 t1=\(String(format: "%.6f", t1))，t2=\(String(format: "%.6f", t2))，t3=\(String(format: "%.6f", t3))，t4=\(String(format: "%.6f", t4))；peerMid=\(String(format: "%.6f", peerMidpoint))，localUnix=\(String(format: "%.6f", localUnix))，peer-unix=\(String(format: "%.3f", peerMidpoint - localUnix))s，peer-ntp=\(String(format: "%.3f", peerMidpoint - (localUnix + 2_208_988_800)))s，raw=\(raw)")
                         self.offset += sampleOffset
                         self.hasClockMapping = true
                         self.onLog?("时钟同步：已建立对端时钟映射，初始偏移=\(String(format: "%.3fms", sampleOffset * 1000))，RTT=\(String(format: "%.1fms", rtt * 1000))")
