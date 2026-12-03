@@ -87,6 +87,11 @@ final class MediaTiming {
     private var timer: DispatchSourceTimer?
     private var pending: Data?
     private var offset: Double = 0
+    /// Keep the raw peer estimate separate from the applied clock correction. This endpoint
+    /// is the iPhone's own CarPlay stack, so a multi-second jump is not safe to apply blindly.
+    private var lastSampleOffset: Double?
+    private var lastOffsetAccepted: Bool?
+    private var rejectedOffsetSamples = 0
     private var sentRequests = 0
     private var receivedRequests = 0
     private var receivedResponses = 0
