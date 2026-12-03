@@ -8,6 +8,17 @@ final class NativeReceiver {
     private var listener: NWListener?
     private var pathMonitor: NWPathMonitor?
     private var connections: [UUID: NWConnection] = [:]
+    // Independent control-plane watchdog: distinguishes a silent iPhone from a blocked RTSP queue.
+    private let watchdogQueue = DispatchQueue(label: "TDSCarKit.control-watchdog")
+    private var watchdog: DispatchSourceTimer?
+    private let watchdogLock = NSLock()
+    private var lastControlMicros: UInt64 = 0
+    private var queueAliveMicros: UInt64 = 0
+    private var watchdogActive = false
+    private var controlCount = 0
+    private var silenceWarned = false
+    private var silenceRestartAsked = false
+    private var queueBlockedWarnedAt: UInt64 = 0
     private var sessions: [UUID: SessionState] = [:]
     /// Access units handed to the main thread but not yet consumed. Over the limit, the local
     /// display skips to the next keyframe instead of dropping arbitrary (dependent) P-frames.
@@ -91,6 +102,8 @@ final class NativeReceiver {
     var onAirPlayServiceRegistered: (() -> Void)?
     var onListening: ((UInt16) -> Void)?
     var onControlConnected: (() -> Void)?
+    var onControlSilent: (() -> Void)?
+    var onSessionTornDown: (() -> Void)?
     var onVerifiedNoAuth: (() -> Void)?
     var onVideo: ((Data, VideoCodec) -> Void)?
     var onAirPlayReady: ((UUID) -> Void)?
@@ -114,6 +127,7 @@ final class NativeReceiver {
         queue.async { [weak self] in
             guard let self else { return }
             self.stopOnQueue()
+            self.startWatchdog()
             self.usesKoveVideoLifecycle = configuration.motorcycleProfile?.transport == .kove450RRH264
             self.videoOutput.onLog = { [weak self] in self?.log($0) }
             self.videoOutput.onAirPlayReady = { [weak self] id in
@@ -357,6 +371,9 @@ final class NativeReceiver {
                     switch update {
                     case .ready:
                         self.log(CWL("收到控制连接"))
+                        state.countedInWatchdog = true
+                        self.markControlOpened()
+                        RTSPTrace.shared.beginSession(state.peerAddress.isEmpty ? "未知来源" : state.peerAddress)
                         DispatchQueue.main.async { [weak self] in self?.onControlConnected?() }
                         self.receive(connection, id: id, state: state, configuration: configuration, identity: identity)
                     case .waiting(let error):
@@ -365,11 +382,13 @@ final class NativeReceiver {
                     case .failed(let error):
                         self.log(CWL("控制连接 TCP 失败（{1}）：{2}",
                             [String(describing: state.peerAddress), String(describing: error.localizedDescription)]))
+                        self.releaseControl(state)
                         self.reportVerifiedNoAuthIfNeeded(id: id, state: state)
                         if self.usesKoveVideoLifecycle { self.closeMediaSession(id: id, state: state) }
                         else { state.media?.stop(); self.sessions.removeValue(forKey: id); self.connections.removeValue(forKey: id) }
                     case .cancelled:
                         self.log(CWL("控制连接 TCP 已关闭（{1}）", [String(describing: state.peerAddress)]))
+                        self.releaseControl(state)
                         self.reportVerifiedNoAuthIfNeeded(id: id, state: state)
                         if self.usesKoveVideoLifecycle { self.closeMediaSession(id: id, state: state) }
                         else { state.media?.stop(); self.sessions.removeValue(forKey: id); self.connections.removeValue(forKey: id) }
@@ -521,6 +540,7 @@ final class NativeReceiver {
         diagnosticFrames = 0; diagnosticBytes = 0; diagnosticPreviousArrival = nil
         diagnosticGap = 0; diagnosticWork = 0; diagnosticMainDelay = 0; diagnosticMainWork = 0
         #endif
+        stopWatchdog()
         localSkipping = false; keyframeWantedSince = nil; keyframeLastSent = nil; keyframeAttempts = 0
         touchSlots.reset()
         for connection in connections.values { connection.cancel() }
@@ -532,6 +552,8 @@ final class NativeReceiver {
         var parser = RTSPParser()
         var authenticated = false
         var verifiedNoAuthReported = false
+        var countedInWatchdog = false
+        var teardownReported = false
         var encryptedReceiveCallbacks = 0
         var encryptedReceiveBytes = 0
         var decryptedControlBytes = 0
@@ -568,6 +590,7 @@ final class NativeReceiver {
             guard !self.usesKoveVideoLifecycle || (self.connections[id] === connection && self.sessions[id] === state) else { return }
             do {
                 if let data, !data.isEmpty {
+                    self.markControlActivity()
                     var input = data
                     if state.cipher != nil {
                         state.encryptedReceiveCallbacks += 1
@@ -586,6 +609,7 @@ final class NativeReceiver {
                         if state.cipher != nil { state.encryptedControlRequests += 1 }
                         self.log(CWL("{1} {2} [{3} 字节]", [String(describing: request.method), String(describing: request.target.prefix(100)), String(describing: request.body.count)]))
                         let response = try self.respond(request, state: state, configuration: configuration, identity: identity)
+                        RTSPTrace.shared.record(request: request, response: response)
                         let encoded = response.encoded(for: request)
                         if request.target == "/pair-verify", response.body == Data([0x06, 0x01, 0x04]) {
                             let headerEnd = encoded.range(of: Data("\r\n\r\n".utf8))?.upperBound ?? encoded.endIndex
@@ -665,6 +689,7 @@ final class NativeReceiver {
     private func finishReceive(_ connection: NWConnection, id: UUID, state: SessionState) {
         guard !state.receiveFinished else { return }
         state.receiveFinished = true
+        releaseControl(state)
         reportVerifiedNoAuthIfNeeded(id: id, state: state)
         if usesKoveVideoLifecycle { closeMediaSession(id: id, state: state); connection.cancel() }
         else {
@@ -698,7 +723,7 @@ final class NativeReceiver {
             }
             if state.media == nil {
                 let media = CarPlayMediaSession(queue: queue, secret: secret, peerAddress: state.peerAddress,
-                                                audioEnabled: configuration.audioEnabled, hevc: configuration.videoCodec == .h265,
+                                                audioEnabled: configuration.audioEnabled, hevc: CarPlayInfo.effectiveCodec(configuration.videoCodec) == .h265,
                                                 verifiedStreams: usesKoveVideoLifecycle ? state.verifiedStreams : nil)
                 media.onLog = { [weak self] in self?.log($0) }
                 if configuration.motorcycleProfile?.transport == .kove450RRH264 {
@@ -914,9 +939,18 @@ final class NativeReceiver {
             } else {
                 log("CarPlay TEARDOWN details: no property-list dictionary; bytes=\(request.body.count)")
             }
+            let hadVideo = state.media?.hasVideoStarted ?? false
             if try state.media?.teardown(request.body) == true {
                 state.media = nil
                 log("CarPlay TEARDOWN: all media stopped; control connection may remain open")
+                if !state.teardownReported {
+                    state.teardownReported = true
+                    if hadVideo {
+                        log("画面此前已出过，按用户结束会话处理，不自动重连")
+                    } else {
+                        DispatchQueue.main.async { [weak self] in self?.onSessionTornDown?() }
+                    }
+                }
             }
             return RTSPResponse()
         default:
@@ -924,5 +958,113 @@ final class NativeReceiver {
             return RTSPResponse(status: 501, reason: "Not Implemented")
         }
     }
-    private func log(_ message: String) { DispatchQueue.main.async { [weak self] in self?.onLog?(message) } }
+    // MARK: - Control-plane silence watchdog
+
+    private func markControlOpened() {
+        let now = DispatchTime.now().uptimeNanoseconds / 1000
+        watchdogLock.lock()
+        controlCount += 1
+        lastControlMicros = now
+        silenceWarned = false
+        silenceRestartAsked = false
+        watchdogLock.unlock()
+    }
+
+    private func releaseControl(_ state: SessionState) {
+        guard state.countedInWatchdog else { return }
+        state.countedInWatchdog = false
+        watchdogLock.lock()
+        controlCount = max(0, controlCount - 1)
+        if controlCount == 0 { lastControlMicros = 0 }
+        watchdogLock.unlock()
+    }
+
+    private func markControlActivity() {
+        let now = DispatchTime.now().uptimeNanoseconds / 1000
+        watchdogLock.lock()
+        lastControlMicros = now
+        silenceWarned = false
+        silenceRestartAsked = false
+        watchdogLock.unlock()
+    }
+
+    private func startWatchdog() {
+        let now = DispatchTime.now().uptimeNanoseconds / 1000
+        watchdogLock.lock()
+        lastControlMicros = 0
+        queueAliveMicros = now
+        controlCount = 0
+        watchdogActive = true
+        silenceWarned = false
+        silenceRestartAsked = false
+        queueBlockedWarnedAt = 0
+        watchdogLock.unlock()
+        watchdog?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: watchdogQueue)
+        timer.schedule(deadline: .now() + 3, repeating: 3)
+        timer.setEventHandler { [weak self] in self?.watchdogTick() }
+        watchdog = timer
+        timer.resume()
+    }
+
+    private func stopWatchdog() {
+        watchdogLock.lock()
+        watchdogActive = false
+        watchdogLock.unlock()
+        watchdog?.cancel()
+        watchdog = nil
+    }
+
+    private func watchdogTick() {
+        watchdogLock.lock()
+        let active = watchdogActive
+        let last = lastControlMicros
+        let alive = queueAliveMicros
+        let count = controlCount
+        watchdogLock.unlock()
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.watchdogLock.lock()
+            self.queueAliveMicros = DispatchTime.now().uptimeNanoseconds / 1000
+            self.watchdogLock.unlock()
+        }
+        guard active, last > 0, count > 0 else { return }
+        let now = DispatchTime.now().uptimeNanoseconds / 1000
+        let idle = Int((now - last) / 1_000_000)
+        let stalled = Int((now - alive) / 1_000_000)
+        if stalled >= 9 {
+            watchdogLock.lock()
+            let lastWarn = queueBlockedWarnedAt
+            if now - lastWarn > 30_000_000_000 { queueBlockedWarnedAt = now }
+            watchdogLock.unlock()
+            if now - lastWarn > 30_000_000_000 {
+                log(CWL("⚠️ RTSP 队列已 {1} 秒没有执行任何任务（队列被卡死，不是 iPhone 不发数据）", [String(stalled)]))
+            }
+        }
+        guard idle >= 10 else { return }
+        watchdogLock.lock()
+        let warned = silenceWarned
+        if !warned { silenceWarned = true }
+        let ask = idle >= 25 && !silenceRestartAsked
+        if ask { silenceRestartAsked = true }
+        watchdogLock.unlock()
+        if !warned {
+            log(CWL("⚠️ 控制面 {1} 秒没有任何 RTSP 请求（iPhone 静默断流；RTSP 队列{2}）",
+                    [String(idle), stalled < 9 ? CWL("仍正常") : CWL("已卡死")]))
+        }
+        if ask {
+            log(CWL("控制面静默 {1} 秒，自动重建 CarPlay 会话", [String(idle)]))
+            DispatchQueue.main.async { [weak self] in self?.onControlSilent?() }
+        }
+    }
+
+    private static let logStamp: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter
+    }()
+    private func log(_ message: String) {
+        AppLog.shared.append(Self.logStamp.string(from: Date()) + "  " + message)
+        DispatchQueue.main.async { [weak self] in self?.onLog?(message) }
+    }
 }
