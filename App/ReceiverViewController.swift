@@ -1986,6 +1986,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
             receiver.onSessionTornDown = { [weak self] in
                 guard let self, self.running, self.localStartupID == startupID else { return }
+                // Ignore transient teardown during the first pairing/discovery
+                // round. Restarting here would destroy the listener and iAP2
+                // endpoint just as iOS is preparing its next connection attempt.
+                let startupAge = ProcessInfo.processInfo.systemUptime - self.sessionStartedAt
+                guard startupAge >= 15 else {
+                    self.log(CWL("忽略启动后 {1} 秒内的临时媒体 TEARDOWN，保持 RTSP/Bonjour/iAP2 服务运行",
+                                 [String(Int(startupAge))]))
+                    return
+                }
                 let codec = CarPlayInfo.effectiveCodec(config.videoCodec)
                 let stage = CarPlayInfo.codecDegradeStage
                 let reason: String
@@ -2030,18 +2039,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     self.sameDevice.start(configuration: live, identity: identity)
                     if self.airPlayServiceRegistered { self.sameDevice.bonjourDidRegister() }
                 }
-                if self.airPlayServiceRegistered || UserDefaults.standard.bool(forKey: "cw.noAccessoryGate") {
-                    beginAccessory()
-                } else {
-                    self.pendingAccessoryStart = beginAccessory
-                    self.log(CWL("等待 _airplay._tcp Bonjour 注册完成，暂不启动 iAP2"))
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
-                        guard let self, let pending = self.pendingAccessoryStart else { return }
-                        self.pendingAccessoryStart = nil
-                        self.log(CWL("Bonjour 等待超过 3 秒，先启动 iAP2；0x4301 由 SameDeviceProbe 的 1.5 秒兜底保护"))
-                        pending()
-                    }
-                }
+                // Keep iAP2 startup independent from Bonjour registration. The
+                // RTSP listener is already active; iOS can resolve the AirPlay
+                // service asynchronously while the accessory handshake proceeds.
+                self.pendingAccessoryStart = nil
+                self.log(CWL("默认策略：RTSP 监听已就绪，立即启动 iAP2；不等待 Bonjour"))
+                beginAccessory()
             }
             prepareExternalOutput(configuration: config)
             receiver.start(configuration: config, identity: identity, preferredViewer: primaryViewer)
