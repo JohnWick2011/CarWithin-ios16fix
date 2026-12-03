@@ -9,7 +9,7 @@
 	<!-- TrollStore: allow Keychain queries across the app's available access groups. -->
 	<key>keychain-access-groups</key>
 	<array>
-		<string>*</string>
+		<string>com.hanlinzhou.SameDeviceCarPlayPoC</string>
 	</array>
 </dict>
 </plist>
