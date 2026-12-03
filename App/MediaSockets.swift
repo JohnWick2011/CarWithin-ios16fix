@@ -90,6 +90,8 @@ final class MediaTiming {
     /// Keep the raw peer estimate separate from the applied clock correction. This endpoint
     /// is the iPhone's own CarPlay stack, so a multi-second jump is not safe to apply blindly.
     private var lastSampleOffset: Double?
+    private var lastPeerReceiveDelta: Double?
+    private var lastPeerTransmitDelta: Double?
     private var lastOffsetAccepted: Bool?
     private var rejectedOffsetSamples = 0
     private var sentRequests = 0
@@ -161,6 +163,8 @@ final class MediaTiming {
                 if rtt >= 0, rtt < 1, sampleOffset.isFinite {
                     self.lastRoundTrip = rtt
                     self.lastSampleOffset = sampleOffset
+                    self.lastPeerReceiveDelta = t2 - t1
+                    self.lastPeerTransmitDelta = t3 - t4
                     // The CarPlay peer is the local iPhone OS service. A multi-day jump is not
                     // a plausible same-device correction; preserve it for diagnostics, not use.
                     if abs(sampleOffset) <= 5 {
