@@ -1706,23 +1706,32 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         fetchingNetwork = true
         let previousSSID = ssidField.text
         let form = activeWiFiForm
-        NEHotspotNetwork.fetchCurrent { [weak self] network in
-            DispatchQueue.main.async {
-                guard let self else { return }; self.fetchingNetwork = false
-                guard !self.running, !self.ssidField.isFirstResponder, !self.passwordField.isFirstResponder,
-                      self.ssidField.text == previousSSID, self.activeWiFiForm == form, !self.waitingForNetwork else { return }
-                guard let network else {
-                    if requestPermission {
-                        self.passwordStatus.text = CWL("无法读取 Wi-Fi 名称，请手动填写。")
-                        self.reloadVisibleSettings()
+        DispatchQueue.global(qos: .utility).async {
+            let lowLevel = WiFiInfo.current()
+            WiFiInfo.fetchWithHotspotAPI { hotspot in
+                let snapshot = hotspot ?? lowLevel.snapshot
+                DispatchQueue.main.async {
+                    guard let self else { return }; self.fetchingNetwork = false
+                    guard !self.running, !self.ssidField.isFirstResponder, !self.passwordField.isFirstResponder,
+                          self.ssidField.text == previousSSID, self.activeWiFiForm == form, !self.waitingForNetwork else { return }
+                    lowLevel.notes.forEach { self.log($0) }
+                    guard let snapshot else {
+                        if requestPermission {
+                            self.passwordStatus.text = CWL("无法读取 Wi-Fi 名称，请手动填写。")
+                            self.reloadVisibleSettings()
+                        }
+                        return
                     }
-                    return
+                    if self.ssidField.text != snapshot.ssid {
+                        self.ssidField.text = snapshot.ssid
+                        self.networkNameChanged()
+                        self.loadWiFiPassword()
+                    }
+                    if let channel = snapshot.channel { self.channelField.text = String(channel) }
+                    if let isOpen = snapshot.isOpen { self.openNetworkSwitch.isOn = isOpen }
+                    self.refreshNetworkSummary()
+                    if requestPermission { self.reloadVisibleSettings() }
                 }
-                if self.ssidField.text != network.ssid {
-                    self.ssidField.text = network.ssid; self.networkNameChanged(); self.loadWiFiPassword()
-                }
-                self.refreshNetworkSummary()
-                if requestPermission { self.reloadVisibleSettings() }
             }
         }
     }
