@@ -949,7 +949,19 @@ final class NativeReceiver {
                     if hadVideo {
                         log("画面此前已出过，按用户结束会话处理，不自动重连")
                     } else {
-                        DispatchQueue.main.async { [weak self] in self?.onSessionTornDown?() }
+                        // A freshly paired iPhone may briefly tear down an empty
+                        // media session while it refreshes CarPlay discovery. Do
+                        // not rebuild the whole accessory immediately: allow a
+                        // follow-up SETUP on this same RTSP control connection.
+                        self.queue.asyncAfter(deadline: .now() + 5.0) { [weak self] in
+                            guard let self,
+                                  self.sessions[id] === state,
+                                  self.connections[id] != nil,
+                                  state.media == nil,
+                                  !state.receiveFinished else { return }
+                            self.log("CarPlay TEARDOWN 后 5 秒仍未重新建立媒体流，通知上层处理")
+                            DispatchQueue.main.async { [weak self] in self?.onSessionTornDown?() }
+                        }
                     }
                 }
             }
