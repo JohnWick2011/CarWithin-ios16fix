@@ -107,11 +107,9 @@ final class CarPlayMediaSession {
             }
             let proposed = values["features"] as? [String] ?? []
             onLog?(CWL("iPhone 提议的会话功能：{1}", [String(describing: proposed.joined(separator: ", "))]))
-            // This /info profile advertises one display, so do not claim alternate-screen
-            // or buffered multi-display capabilities. Explicitly acknowledge the proposed
-            // H.264 level: this receiver accepts H.264 screen streams, and the iPhone's
-            // current session reached RECORD but did not issue the type-110 video SETUP
-            // when only viewAreas was acknowledged.
+            // /info advertises one main display. By default acknowledge only viewAreas
+            // and HEVC when its hevcInfo is present. The full mode is an explicit A/B probe
+            // and is never enabled by stale persisted limitedFeatures settings.
             let supported = Set(["uiContext", "viewAreas", "cornerMasks", "focusTransfer",
                 "mainBuffered", "altScreen", "enhancedSiri", "h.264Level5.1"])
                 .union(hevc ? ["hevc"] : [])
