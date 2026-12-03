@@ -1008,10 +1008,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         receiver.onAirPlayServiceRegistered = { [weak self] in
             guard let self, self.running else { return }
             self.airPlayServiceRegistered = true
-            guard let pending = self.pendingAccessoryStart else { return }
-            self.pendingAccessoryStart = nil
-            self.log(CWL("AirPlay Bonjour 服务已注册，现在创建 iAP2 配件端点"))
-            pending()
+            if let pending = self.pendingAccessoryStart {
+                self.pendingAccessoryStart = nil
+                self.log(CWL("AirPlay Bonjour 服务已注册，现在创建 iAP2 配件端点"))
+                pending()
+            } else {
+                // iAP2 may already be running after the 1.5-second Bonjour fallback.
+                self.sameDevice.bonjourDidRegister()
+            }
         }
         receiver.onFailure = { [weak self] in self?.stop() }
         bluetooth.onFailure = { [weak self] message in
@@ -2031,6 +2035,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 } else {
                     self.pendingAccessoryStart = beginAccessory
                     self.log(CWL("等待 _airplay._tcp Bonjour 注册完成，暂不启动 iAP2"))
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+                        guard let self, let pending = self.pendingAccessoryStart else { return }
+                        self.pendingAccessoryStart = nil
+                        self.log(CWL("Bonjour 等待超过 3 秒，先启动 iAP2；0x4301 由 SameDeviceProbe 的 1.5 秒兜底保护"))
+                        pending()
+                    }
                 }
             }
             prepareExternalOutput(configuration: config)
