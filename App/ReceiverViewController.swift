@@ -1915,6 +1915,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 ssid: ssidField.text ?? "", password: password, wifiChannel: channel, audioEnabled: soundOutput != .phone || audioRequiredForInstrument,
                 videoOutputPort: outputPort, secureVideoOutputPort: httpsPort,
                 deviceID: ReceiverConfiguration.persistentDeviceID())
+            if UserDefaults.standard.bool(forKey: "cw.randomDeviceID") {
+                config.deviceID = ReceiverConfiguration.freshDeviceID()
+                ReceiverConfiguration.adoptDeviceID(config.deviceID)
+                log(CWL("调试开关：本次使用新的配件标识 {1}", [String(describing: config.deviceID)]))
+            }
             if !restartingAutomatically { autoRestarts = 0; lightLevel = 0; reportedScreen = nil; primaryViewer = nil }
             configureDisplay(&config)
             do { try config.validate(requiresWiFiCredentials: requiresWiFiCredentials) } catch {
@@ -1997,6 +2002,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 guard let self, self.running, self.localStartupID == startupID else { return }
                 var live = config; live.port = port
                 self.liveControlPort = port
+                self.sameDevice.startDelay = TimeInterval(SameDeviceProbe.configuredStartDelayMs()) / 1000
                 self.controlBrowser.start()
                 let beginAccessory = { [weak self] in
                     guard let self, self.running, self.localStartupID == startupID else { return }
@@ -2004,7 +2010,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     self.sameDevice.start(configuration: live, identity: identity)
                     self.sameDevice.bonjourDidRegister()
                 }
-                if self.airPlayServiceRegistered {
+                if self.airPlayServiceRegistered || UserDefaults.standard.bool(forKey: "cw.noAccessoryGate") {
                     beginAccessory()
                 } else {
                     self.pendingAccessoryStart = beginAccessory
