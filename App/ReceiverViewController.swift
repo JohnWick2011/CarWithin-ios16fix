@@ -18,7 +18,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let antBMS = ANTBMSController()
     private let bluetooth = BLEBootstrap()
     private let sameDevice = SameDeviceProbe()
-    /// iAP2 must start only after the AirPlay RTSP Bonjour record is visible.
+    /// Track AirPlay Bonjour registration for diagnostics; iAP2 starts independently.
     private var airPlayServiceRegistered = false
     private var pendingAccessoryStart: (() -> Void)?
     private let transportProbe = DirectAccessoryTransport()
