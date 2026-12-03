@@ -120,6 +120,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var reportedScreen: CarScreen?
     private var primaryViewer: UUID?
     private var screenAdaptation: DispatchWorkItem?
+    private var sessionStartedAt: TimeInterval = 0
+    private var lastScreenAdaptationRestart: TimeInterval = 0
     /// Automatic restarts for lighter settings in this connection; at most two.
     private var autoRestarts = 0
     /// 0 = normal, 1 = 30 FPS, 2 = also at most 720p. Raised by CWL("自动重启") when a browser keeps hitching.
@@ -1930,6 +1932,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if keepAliveSwitch.isOn { keepAlive.start() }
             view.endEditing(true)
             running = true; modeControl.isEnabled = false; setEditing(false)
+            sessionStartedAt = ProcessInfo.processInfo.systemUptime
+            lastScreenAdaptationRestart = 0
             antBMS.recordingVehicleName = headUnitOutput.selectedTitle
             antBMS.setReceiving(true)
             startButton.setTitle(CWL("停止 CarPlay"), for: .normal)
@@ -2175,6 +2179,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             antBMS.setReceiving(false)
         }
         localStartupID = nil
+        sessionStartedAt = 0
         airPlayServiceRegistered = false
         pendingAccessoryStart = nil
         networkStartupTask?.cancel()
@@ -2435,15 +2440,20 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         // Refresh rate and viewport reports can arrive separately. Apply the settled plan once.
         let work = DispatchWorkItem { [weak self] in self?.adaptToPrimaryScreen() }
         screenAdaptation = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: work)
     }
 
     private func adaptToPrimaryScreen() {
+        let now = ProcessInfo.processInfo.systemUptime
         guard running, UIApplication.shared.applicationState == .active,
               let screen = reportedScreen, let live = liveDisplay else { return }
+        // Do not restart a still-negotiating session for a transient browser viewport.
+        if !displayedVideo && now - sessionStartedAt < 25 { return }
+        // Screen-driven restarts are deliberately rate-limited.
+        guard now - lastScreenAdaptationRestart >= 30 else { return }
         let wanted = planDisplay(for: screen)
-        // Ignore differences under 4 %: rounding, or a browser bar appearing.
-        func near(_ a: Int, _ b: Int) -> Bool { abs(a - b) * 25 <= max(a, b) }
+        // Ignore differences under about 8 %: rounding, or a browser bar appearing.
+        func near(_ a: Int, _ b: Int) -> Bool { abs(a - b) * 12 <= max(a, b) }
         let sizeChanged = !(near(wanted.width, live.width) && near(wanted.height, live.height))
         var changes: [String] = []
         if sizeChanged { changes.append("\(live.width)×\(live.height) → \(wanted.width)×\(wanted.height)") }
@@ -2451,6 +2461,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if wanted.codec != live.codec { changes.append("\(live.codec.displayName) → \(wanted.codec.displayName)") }
         if wanted.iconWidthMM != live.iconWidthMM { changes.append(CWL("图标大小")) }
         guard !changes.isEmpty else { return }
+        lastScreenAdaptationRestart = now
         restartCarPlay(reason: CWL("跟随主接收屏幕（{1}）", [String(describing: changes.joined(separator: "，"))]))
     }
     private func browserStruggling(peer: String, reason: String) {
