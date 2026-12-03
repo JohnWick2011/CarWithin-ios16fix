@@ -88,7 +88,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let transportProbeButton = UIButton(type: .system)
     private let orientationControl = ChoiceMenu(items: [CWL("横屏"), CWL("竖屏")])
     private let wifiPathMonitor = NWPathMonitor(requiredInterfaceType: .wifi)
-    private var didAutomaticallyTapStartButton = false
+    /// One automatic-start check is allowed during each active foreground session.
+    private var didAttemptAutomaticStartForActivation = false
     private var networkStartupTask: Task<Void, Never>?
     private var waitingForNetwork = false
     private var networkRestartCount = 0
@@ -506,7 +507,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         if !running { modeChanged() }
-        automaticallyTapStartButtonOnce()
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             self?.checkForUpdates(manual: false)
         }
@@ -2162,26 +2162,77 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         refreshBrowserAddressLabels()
     }
 
-    /// Run once on initial presentation; do not wait for SSID lookup or other probes.
-    /// Automatically perform the same action as tapping the home-screen
-    /// “启动本机 CarPlay” button once when the main screen first appears.
-    private func automaticallyTapStartButtonOnce() {
-        guard !didAutomaticallyTapStartButton else { return }
-        didAutomaticallyTapStartButton = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-            guard let self,
-                  UIApplication.shared.applicationState == .active,
-                  self.presentedViewController == nil else { return }
-            // The local CarPlay button is segment 1. Select it first on iPad too,
-            // where the mode selector is hidden and otherwise defaults to segment 0.
-            self.modeControl.selectedSegmentIndex = 1
-            self.modeChanged()
-            guard self.startButton.isEnabled else {
-                self.log(CWL("App 自动启动：启动本机 CarPlay 按钮当前不可用，请检查 MFi 身份"))
-                return
+    /// Check the live Wi-Fi and selected preset once for this foreground activation.
+    /// Network-path changes alone never invoke this method, so a manual stop stays stopped.
+    private func automaticallyStartCarPlayForCurrentActivation() {
+        guard !didAttemptAutomaticStartForActivation else { return }
+        didAttemptAutomaticStartForActivation = true
+
+        guard UIApplication.shared.applicationState == .active,
+              !running, !waitingForNetwork,
+              presentedViewController == nil else { return }
+        guard let preset = WiFiPresetStore.selected() else {
+            log(CWL("自动启动跳过：尚未选择 Wi-Fi 预设"))
+            return
+        }
+
+        let passwordFromField = ssidField.text == preset.ssid ? passwordField.text : nil
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            // WiFiInfo.current() returns nil when Wi-Fi is disconnected or its SSID
+            // cannot be read. In either case we fail closed and do not start CarPlay.
+            let wifi = WiFiInfo.current()
+            let savedPassword: String?
+            do { savedPassword = try WiFiCredentials.password(for: preset.ssid) }
+            catch { savedPassword = nil }
+
+            DispatchQueue.main.async {
+                guard let self,
+                      UIApplication.shared.applicationState == .active,
+                      !self.running, !self.waitingForNetwork,
+                      self.presentedViewController == nil else { return }
+
+                wifi.notes.forEach { self.log($0) }
+                guard let currentSSID = wifi.snapshot?.ssid, !currentSSID.isEmpty else {
+                    self.log(CWL("自动启动跳过：当前未连接 Wi-Fi，或系统未能读取 Wi-Fi 名称"))
+                    return
+                }
+                guard currentSSID == preset.ssid,
+                      WiFiPresetStore.selected()?.ssid == preset.ssid else {
+                    self.log(CWL("自动启动跳过：当前 Wi-Fi「{1}」与所选预设「{2}」不一致",
+                                 [String(describing: currentSSID), String(describing: preset.ssid)]))
+                    return
+                }
+
+                let password: String
+                if preset.isOpen {
+                    password = ""
+                } else {
+                    guard let configured = savedPassword ?? passwordFromField,
+                          (8...63).contains(configured.utf8.count) else {
+                        self.log(CWL("自动启动跳过：所选 Wi-Fi 预设没有可用密码配置"))
+                        return
+                    }
+                    password = configured
+                }
+
+                // Keep the home-screen controls in sync with the exact preset whose
+                // SSID was verified, then dispatch the same event as a manual button tap.
+                self.ssidField.text = preset.ssid
+                self.channelField.text = String(preset.channel)
+                self.openNetworkSwitch.isOn = preset.isOpen
+                self.passwordField.text = password
+                self.passwordLoadedForSSID = preset.ssid
+                self.modeControl.selectedSegmentIndex = 1
+                self.modeChanged()
+
+                guard self.startButton.isEnabled else {
+                    self.log(CWL("自动启动跳过：启动本机 CarPlay 按钮当前不可用，请检查 MFi 身份"))
+                    return
+                }
+                self.log(CWL("自动启动条件满足：当前 Wi-Fi「{1}」与所选预设一致，自动点击「启动本机 CarPlay」",
+                             [String(describing: currentSSID)]))
+                self.startButton.sendActions(for: .touchUpInside)
             }
-            self.log(CWL("App 已打开，自动点击「启动本机 CarPlay」按钮"))
-            self.startButton.sendActions(for: .touchUpInside)
         }
     }
 
@@ -2442,6 +2493,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         carLifeAddressField.isEnabled = value
     }
     @objc private func willResignActive() {
+        // A new check is permitted only after the app becomes active again.
+        didAttemptAutomaticStartForActivation = false
         guard running else { return }
         // Normally already running; retry if foreground activation failed.
         if keepAliveSwitch.isOn { keepAlive.start() }
@@ -2469,6 +2522,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         pictureInPicture.contentDidChange()
         pictureInPicture.sourceMayBeReady()
         if running, keepAliveSwitch.isOn { keepAlive.start() }
+        // Delay until the home screen and its controls have finished appearing.
+        // This also runs once whenever the user returns from another app.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            self?.automaticallyStartCarPlayForCurrentActivation()
+        }
         if let reason = pendingRestartReason {
             pendingRestartReason = nil
             restartCarPlay(reason: reason, forPerformance: true)
