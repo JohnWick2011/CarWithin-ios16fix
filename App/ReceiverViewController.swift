@@ -2022,9 +2022,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.controlBrowser.start()
                 let beginAccessory = { [weak self] in
                     guard let self, self.running, self.localStartupID == startupID else { return }
-                    self.log(CWL("创建配件端点，开始建立 iAP2（AirPlay Bonjour 已就绪）"))
+                    self.log(CWL("创建配件端点，开始建立 iAP2"))
                     self.sameDevice.start(configuration: live, identity: identity)
-                    self.sameDevice.bonjourDidRegister()
+                    if self.airPlayServiceRegistered { self.sameDevice.bonjourDidRegister() }
                 }
                 if self.airPlayServiceRegistered || UserDefaults.standard.bool(forKey: "cw.noAccessoryGate") {
                     beginAccessory()
