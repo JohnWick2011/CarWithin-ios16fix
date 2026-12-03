@@ -88,8 +88,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let transportProbeButton = UIButton(type: .system)
     private let orientationControl = ChoiceMenu(items: [CWL("横屏"), CWL("竖屏")])
     private let wifiPathMonitor = NWPathMonitor(requiredInterfaceType: .wifi)
-    /// One automatic-start check is allowed during each active foreground session.
+    /// One 30-second automatic-start window is allowed during each foreground activation.
     private var didAttemptAutomaticStartForActivation = false
+    private var automaticStartWindowOpen = false
+    private var automaticStartWindowGeneration = UUID()
+    private var automaticStartWindowDeadline: Date?
+    private var automaticStartRetryTimer: Timer?
+    private var automaticStartCheckInProgress = false
     private var networkStartupTask: Task<Void, Never>?
     private var waitingForNetwork = false
     private var networkRestartCount = 0
@@ -1068,7 +1073,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         #endif
         wifiPathMonitor.pathUpdateHandler = { [weak self] _ in
-            DispatchQueue.main.async { self?.refreshNetworkAddresses() }
+            DispatchQueue.main.async {
+                self?.refreshNetworkAddresses()
+                self?.checkAutomaticStartForCurrentWindow()
+            }
         }
         wifiPathMonitor.start(queue: DispatchQueue(label: "CarWithin.wifiPath"))
         loadIdentity()
@@ -1093,6 +1101,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     deinit {
         instrumentAutoStartTimer?.invalidate()
+        automaticStartRetryTimer?.invalidate()
         wifiPathMonitor.cancel()
         networkStartupTask?.cancel()
     }
@@ -2077,6 +2086,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return
         }
         guard saveSettings(config) else { return }
+        closeAutomaticStartWindow()
         sessionHasVehicleButton = CarPlayInfo.vehicleButtonSize(in: config) != nil
         if keepAliveSwitch.isOn { keepAlive.start() }
         view.endEditing(true)
@@ -2162,8 +2172,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         refreshBrowserAddressLabels()
     }
 
-    /// Check the live Wi-Fi and selected preset once for this foreground activation.
-    /// Network-path changes alone never invoke this method, so a manual stop stays stopped.
+    /// Open one bounded retry window for this foreground activation.
+    /// A matching Wi-Fi may appear after the app becomes active, so keep checking
+    /// until the 30-second deadline. The window is never reopened by Wi-Fi events.
     private func automaticallyStartCarPlayForCurrentActivation() {
         guard !didAttemptAutomaticStartForActivation else { return }
         didAttemptAutomaticStartForActivation = true
@@ -2171,15 +2182,61 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         guard UIApplication.shared.applicationState == .active,
               !running, !waitingForNetwork,
               presentedViewController == nil else { return }
-        guard let preset = WiFiPresetStore.selected() else {
-            log(CWL("自动启动跳过：尚未选择 Wi-Fi 预设"))
+
+        automaticStartWindowGeneration = UUID()
+        let generation = automaticStartWindowGeneration
+        automaticStartWindowOpen = true
+        automaticStartWindowDeadline = Date().addingTimeInterval(30)
+        automaticStartCheckInProgress = false
+        log(CWL("自动启动：开始 30 秒 Wi-Fi 检测窗口"))
+
+        automaticStartRetryTimer?.invalidate()
+        automaticStartRetryTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+            guard let self, self.automaticStartWindowGeneration == generation else { return }
+            self.checkAutomaticStartForCurrentWindow()
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
+            guard let self, self.automaticStartWindowGeneration == generation,
+                  self.automaticStartWindowOpen else { return }
+            self.closeAutomaticStartWindow()
+            self.log(CWL("自动启动：30 秒内未检测到与所选预设一致的 Wi-Fi，本轮自动启动已结束"))
+        }
+
+        checkAutomaticStartForCurrentWindow()
+    }
+
+    private func closeAutomaticStartWindow() {
+        automaticStartWindowOpen = false
+        automaticStartWindowGeneration = UUID()
+        automaticStartWindowDeadline = nil
+        automaticStartCheckInProgress = false
+        automaticStartRetryTimer?.invalidate()
+        automaticStartRetryTimer = nil
+    }
+
+    /// Check once when the path monitor reports a change, and periodically while
+    /// the 30-second window is open to cover delayed SSID visibility.
+    private func checkAutomaticStartForCurrentWindow() {
+        guard automaticStartWindowOpen,
+              !automaticStartCheckInProgress else { return }
+        guard UIApplication.shared.applicationState == .active else { return }
+        guard let deadline = automaticStartWindowDeadline, Date() < deadline else {
+            closeAutomaticStartWindow()
+            return
+        }
+        guard !running, !waitingForNetwork,
+              presentedViewController == nil else {
+            if running { closeAutomaticStartWindow() }
             return
         }
 
+        guard let preset = WiFiPresetStore.selected() else { return }
         let passwordFromField = ssidField.text == preset.ssid ? passwordField.text : nil
+        let generation = automaticStartWindowGeneration
+        automaticStartCheckInProgress = true
+
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            // WiFiInfo.current() returns nil when Wi-Fi is disconnected or its SSID
-            // cannot be read. In either case we fail closed and do not start CarPlay.
             let wifi = WiFiInfo.current()
             let savedPassword: String?
             do { savedPassword = try WiFiCredentials.password(for: preset.ssid) }
@@ -2187,36 +2244,30 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
             DispatchQueue.main.async {
                 guard let self,
-                      UIApplication.shared.applicationState == .active,
-                      !self.running, !self.waitingForNetwork,
-                      self.presentedViewController == nil else { return }
+                      self.automaticStartWindowOpen,
+                      self.automaticStartWindowGeneration == generation else { return }
+                self.automaticStartCheckInProgress = false
 
-                wifi.notes.forEach { self.log($0) }
-                guard let currentSSID = wifi.snapshot?.ssid, !currentSSID.isEmpty else {
-                    self.log(CWL("自动启动跳过：当前未连接 Wi-Fi，或系统未能读取 Wi-Fi 名称"))
-                    return
-                }
-                guard currentSSID == preset.ssid,
-                      WiFiPresetStore.selected()?.ssid == preset.ssid else {
-                    self.log(CWL("自动启动跳过：当前 Wi-Fi「{1}」与所选预设「{2}」不一致",
-                                 [String(describing: currentSSID), String(describing: preset.ssid)]))
-                    return
-                }
+                guard UIApplication.shared.applicationState == .active,
+                      !self.running, !self.waitingForNetwork,
+                      self.presentedViewController == nil,
+                      let deadline = self.automaticStartWindowDeadline,
+                      Date() < deadline else { return }
+
+                guard let currentSSID = wifi.snapshot?.ssid, !currentSSID.isEmpty,
+                      currentSSID == preset.ssid,
+                      WiFiPresetStore.selected()?.ssid == preset.ssid else { return }
 
                 let password: String
                 if preset.isOpen {
                     password = ""
                 } else {
                     guard let configured = savedPassword ?? passwordFromField,
-                          (8...63).contains(configured.utf8.count) else {
-                        self.log(CWL("自动启动跳过：所选 Wi-Fi 预设没有可用密码配置"))
-                        return
-                    }
+                          (8...63).contains(configured.utf8.count) else { return }
                     password = configured
                 }
 
-                // Keep the home-screen controls in sync with the exact preset whose
-                // SSID was verified, then dispatch the same event as a manual button tap.
+                // Dispatch the exact same UI event as a manual home-screen button tap.
                 self.ssidField.text = preset.ssid
                 self.channelField.text = String(preset.channel)
                 self.openNetworkSwitch.isOn = preset.isOpen
@@ -2225,12 +2276,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.modeControl.selectedSegmentIndex = 1
                 self.modeChanged()
 
-                guard self.startButton.isEnabled else {
-                    self.log(CWL("自动启动跳过：启动本机 CarPlay 按钮当前不可用，请检查 MFi 身份"))
-                    return
-                }
+                guard self.startButton.isEnabled else { return }
+                wifi.notes.forEach { self.log($0) }
                 self.log(CWL("自动启动条件满足：当前 Wi-Fi「{1}」与所选预设一致，自动点击「启动本机 CarPlay」",
                              [String(describing: currentSSID)]))
+                self.closeAutomaticStartWindow()
                 self.startButton.sendActions(for: .touchUpInside)
             }
         }
@@ -2493,7 +2543,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         carLifeAddressField.isEnabled = value
     }
     @objc private func willResignActive() {
-        // A new check is permitted only after the app becomes active again.
+        // End the previous foreground window; returning to the app opens a fresh one.
+        closeAutomaticStartWindow()
         didAttemptAutomaticStartForActivation = false
         guard running else { return }
         // Normally already running; retry if foreground activation failed.
