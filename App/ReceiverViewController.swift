@@ -90,6 +90,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let wifiPathMonitor = NWPathMonitor(requiredInterfaceType: .wifi)
     /// One 30-second automatic-start window is allowed during each foreground activation.
     private var didAttemptAutomaticStartForActivation = false
+    /// Invalidates delayed activation callbacks when the app leaves the foreground again.
+    private var foregroundActivationGeneration = UUID()
     private var automaticStartWindowOpen = false
     private var automaticStartWindowGeneration = UUID()
     private var automaticStartWindowDeadline: Date?
@@ -2177,11 +2179,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// until the 30-second deadline. The window is never reopened by Wi-Fi events.
     private func automaticallyStartCarPlayForCurrentActivation() {
         guard !didAttemptAutomaticStartForActivation else { return }
-        didAttemptAutomaticStartForActivation = true
-
+        // Do not consume this activation's attempt until all preconditions pass.
+        // A transient inactive state or presented controller must not suppress
+        // the entire 30-second Wi-Fi retry window.
         guard UIApplication.shared.applicationState == .active,
               !running, !waitingForNetwork,
               presentedViewController == nil else { return }
+        didAttemptAutomaticStartForActivation = true
 
         automaticStartWindowGeneration = UUID()
         let generation = automaticStartWindowGeneration
@@ -2543,7 +2547,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         carLifeAddressField.isEnabled = value
     }
     @objc private func willResignActive() {
-        // End the previous foreground window; returning to the app opens a fresh one.
+        // End the previous foreground window and invalidate any delayed activation callback.
+        foregroundActivationGeneration = UUID()
         closeAutomaticStartWindow()
         didAttemptAutomaticStartForActivation = false
         guard running else { return }
@@ -2562,6 +2567,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         pictureInPicture.awaitAutomaticStart()
     }
     @objc private func becameActive() {
+        // Every return to the foreground starts a new independent auto-start attempt.
+        // Reset here as well as in willResignActive so an interrupted lifecycle
+        // notification cannot leave the next activation permanently consumed.
+        didAttemptAutomaticStartForActivation = false
+        foregroundActivationGeneration = UUID()
+        let activationGeneration = foregroundActivationGeneration
         refreshNetworkAddresses()
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             self?.checkForUpdates(manual: false)
@@ -2576,7 +2587,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         // Delay until the home screen and its controls have finished appearing.
         // This also runs once whenever the user returns from another app.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-            self?.automaticallyStartCarPlayForCurrentActivation()
+            guard let self,
+                  self.foregroundActivationGeneration == activationGeneration,
+                  UIApplication.shared.applicationState == .active else { return }
+            self.automaticallyStartCarPlayForCurrentActivation()
         }
         if let reason = pendingRestartReason {
             pendingRestartReason = nil
