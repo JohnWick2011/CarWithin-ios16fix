@@ -17,10 +17,13 @@ enum CarPlayInfo {
     private static let displayFeatureHighFidelityTouch = 0x08
     static let defaultWidthPhysicalMM = 200
 
+    /// AirPlay feature bit 26 is required by the iOS 16 compatibility profile.
+    private static let airPlayFeatureBit26: UInt64 = 0x0400_0000
+
     static func features(audio: Bool) -> UInt64 {
-        var value: UInt64 = audio ? 0x615653aee2 : 0x615653aee2 & ~UInt64(0x10004540a00)
+        var value: UInt64 = audio ? 0x615653aee2 : (0x615653aee2 & ~UInt64(0x10004540a00)) | airPlayFeatureBit26
         if let forced = UserDefaults.standard.object(forKey: "cw.bit26") as? Bool {
-            value = forced ? (value | 0x4000_0000) : (value & ~UInt64(0x4000_0000))
+            value = forced ? (value | airPlayFeatureBit26) : (value & ~airPlayFeatureBit26)
         }
         return value
     }
