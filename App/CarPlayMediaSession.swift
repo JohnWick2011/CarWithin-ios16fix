@@ -224,6 +224,7 @@ final class CarPlayMediaSession {
         // Replace the old slot so a dead socket cannot permanently block keyframe/HID commands.
         let old = event
         event = connection
+        cseq = -1
         old?.stop()
         eventParser = RTSPParser(allowResponses: true)
         connection.reportsTerminalState = verifiedStreams != nil
@@ -296,6 +297,8 @@ final class CarPlayMediaSession {
             cseq += 1
             let header = "POST /command RTSP/1.0\r\nX-Apple-ProtocolVersion: 1\r\nContent-Type: application/x-apple-binary-plist\r\nContent-Length: \(body.count)\r\nCSeq: \(cseq)\r\nUser-Agent: AirPlay/690.7.1\r\n\r\n"
             try event.send(eventCipher.encrypt(Data(header.utf8) + body))
+            let commandType = command["type"] as? String ?? label
+            onLog?(CWL("事件命令已发送：{1}，CSeq={2}", [commandType, String(cseq)]))
             return true
         } catch {
             onLog?(CWL("{1}写入失败：{2}", [String(describing: label), String(describing: error)]))
