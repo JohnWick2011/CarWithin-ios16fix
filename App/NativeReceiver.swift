@@ -851,8 +851,9 @@ final class NativeReceiver {
                 return RTSPResponse(status: 455, reason: "Method Not Valid in This State")
             }
         case ("RECORD", _):
-            guard state.media != nil else { throw ProtocolError.malformed(CWL("在 SETUP 前收到 RECORD")) }
-            log(CWL("已接受 CarPlay RECORD，正在等待视频；{1}", [state.media?.timingDiagnosticSummary ?? "时钟同步状态不可用"]))
+            guard let media = state.media else { throw ProtocolError.malformed(CWL("在 SETUP 前收到 RECORD")) }
+            media.markRecordStarted()
+            log(CWL("已接受 CarPlay RECORD，正在等待视频；{1}", [media.timingDiagnosticSummary]))
             return RTSPResponse()
         case ("POST", "/pair-setup"):
             guard state.cipher == nil, let setup = state.setup else { throw ProtocolError.malformed(CWL("pair-setup 不可用")) }
