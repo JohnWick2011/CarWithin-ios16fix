@@ -149,9 +149,17 @@ final class MediaTiming {
             } else if bytes[1] == 211, let pending = self.pending, message.subdata(in: 8..<16) == pending {
                 let t1 = Self.decode(pending), t2 = Self.decode(message.subdata(in: 16..<24)), t3 = Self.decode(message.suffix(8)), t4 = self.now()
                 let rtt = (t4 - t1) - (t3 - t2)
+                let sampleOffset = ((t2 - t1) + (t3 - t4)) / 2
                 if rtt >= 0, rtt < 1 {
-                    self.offset += ((t2 - t1) + (t3 - t4)) / 2
-                    self.lastRoundTrip = rtt
+                    // A peer timestamp with a different epoch or malformed fields can otherwise
+                    // shift every media timestamp by years. A real LAN clock correction should
+                    // be small; reject implausible samples instead of poisoning the session clock.
+                    if abs(sampleOffset) <= 5 {
+                        self.offset += sampleOffset
+                        self.lastRoundTrip = rtt
+                    } else if self.receivedResponses == 0 || self.receivedResponses % 10 == 9 {
+                        self.onLog?("时钟同步：忽略异常时间偏移样本 \(String(format: "%.3fms", sampleOffset * 1000))；RTT=\(String(format: "%.1fms", rtt * 1000))，未调整本机时钟")
+                    }
                 }
                 self.receivedResponses += 1
                 self.pending = nil
