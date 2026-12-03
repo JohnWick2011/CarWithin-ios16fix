@@ -161,14 +161,14 @@ final class MediaTiming {
                     if !self.hasClockMapping {
                         self.offset += sampleOffset
                         self.hasClockMapping = true
-                        self.onLog?("时钟同步：已建立对端时钟映射，初始偏移=\\(String(format: "%.3fms", sampleOffset * 1000))，RTT=\\(String(format: "%.1fms", rtt * 1000))")
+                        self.onLog?("时钟同步：已建立对端时钟映射，初始偏移=\(String(format: "%.3fms", sampleOffset * 1000))，RTT=\(String(format: "%.1fms", rtt * 1000))")
                     } else if abs(sampleOffset) <= 5 {
                         // now() already includes the current mapping, so later NTP samples
                         // are small corrections and are accumulated onto the existing offset.
                         self.offset += sampleOffset
                     } else if self.receivedResponses == 0 || self.receivedResponses % 10 == 9 {
                         let raw = message.map { String(format: "%02x", $0) }.joined()
-                        self.onLog?("时钟同步：忽略映射后的异常偏移；sample=\\(String(format: "%.3fms", sampleOffset * 1000))，RTT=\\(String(format: "%.1fms", rtt * 1000))，t1=\\(String(format: "%.6f", t1))，t2=\\(String(format: "%.6f", t2))，t3=\\(String(format: "%.6f", t3))，t4=\\(String(format: "%.6f", t4))，response=\\(raw)")
+                        self.onLog?("时钟同步：忽略映射后的异常偏移；sample=\(String(format: "%.3fms", sampleOffset * 1000))，RTT=\(String(format: "%.1fms", rtt * 1000))，t1=\(String(format: "%.6f", t1))，t2=\(String(format: "%.6f", t2))，t3=\(String(format: "%.6f", t3))，t4=\(String(format: "%.6f", t4))，response=\(raw)")
                     }
                 }
                 self.receivedResponses += 1
