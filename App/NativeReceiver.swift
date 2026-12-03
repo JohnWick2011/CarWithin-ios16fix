@@ -608,7 +608,7 @@ final class NativeReceiver {
                         }
                         if state.cipher != nil { state.encryptedControlRequests += 1 }
                         self.log(CWL("{1} {2} [{3} 字节]", [String(describing: request.method), String(describing: request.target.prefix(100)), String(describing: request.body.count)]))
-                        let response = try self.respond(request, state: state, configuration: configuration, identity: identity)
+                        let response = try self.respond(request, id: id, state: state, configuration: configuration, identity: identity)
                         RTSPTrace.shared.record(request: request, response: response)
                         let encoded = response.encoded(for: request)
                         if request.target == "/pair-verify", response.body == Data([0x06, 0x01, 0x04]) {
@@ -713,7 +713,7 @@ final class NativeReceiver {
         state.media?.stop(); state.media = nil
         sessions.removeValue(forKey: id); connections.removeValue(forKey: id)
     }
-    private func respond(_ request: RTSPRequest, state: SessionState, configuration: ReceiverConfiguration,
+    private func respond(_ request: RTSPRequest, id: UUID, state: SessionState, configuration: ReceiverConfiguration,
                          identity: AccessoryIdentity) throws -> RTSPResponse {
         switch (request.method, request.target.components(separatedBy: "?")[0]) {
         case ("OPTIONS", _): return RTSPResponse()
