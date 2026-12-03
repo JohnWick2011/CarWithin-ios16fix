@@ -29,6 +29,8 @@ final class SameDeviceProbe {
     var onLog: ((String) -> Void)?
     var onFinished: ((String) -> Void)?
     var onStage: ((String) -> Void)?
+    var onControlWaitTimedOut: ((String) -> Void)?
+    var controlWait: TimeInterval = 8
 
     func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, expectsLocalControl: Bool = true) {
         stop(); active = true; self.identity = identity; self.configuration = configuration
@@ -52,10 +54,7 @@ final class SameDeviceProbe {
                 guard let self, self.active, self.generation == run, !self.requested else { return }
                 self.finish(CWL("会话启动超时（链路={1}，认证={2}，识别={3}）", [String(describing: self.linked), String(describing: self.authenticated), String(describing: self.identified)]))
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 45) { [weak self] in
-                guard let self, self.active, self.generation == run, self.expectsLocalControl, !self.controlConnected else { return }
-                self.finish(CWL("未收到 CarPlay 控制连接，请检查 Wi-Fi 名称和密码后重试。兼容信道通常可保持默认值。"))
-            }
+
         } catch { finish(CWL("本机传输失败：{1}", [String(describing: error.localizedDescription)])) }
     }
     func stop() {
@@ -122,6 +121,18 @@ final class SameDeviceProbe {
         requested = true
         stage(CWL("已请求在 {1}:{2} 启动 CarPlay，会话正在等待 TCP 连接",
             [String(describing: configuration.address), String(describing: configuration.port)]))
+        // Successful sessions connect almost immediately. After 8 seconds, let the UI
+        // rotate the accessory identity and rebuild this attempt instead of waiting 45 seconds.
+        if expectsLocalControl {
+            DispatchQueue.main.asyncAfter(deadline: .now() + controlWait) { [weak self] in
+                guard let self, self.active, self.generation == run, self.requested, !self.controlConnected else { return }
+                let message = CWL("iOS 未发起 CarPlay 控制连接（已等 {1} 秒）；本机监听仍在运行。",
+                                  [String(describing: Int(self.controlWait))])
+                self.onLog?(message)
+                if let callback = self.onControlWaitTimedOut { callback(message) }
+                else { self.finish(message) }
+            }
+        }
         // Retry only once, changing the Wi-Fi group instead of repeatedly sending identical 0x4301 packets.
         if expectsLocalControl {
             DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
