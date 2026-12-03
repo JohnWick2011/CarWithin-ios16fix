@@ -23,8 +23,13 @@ final class SameDeviceProbe {
     private var bonjourReady = false
     private var bonjourAt: TimeInterval?
     private var pendingStart: ReceiverConfiguration?
+    private var resentAfterBonjour = false
+    private var fallbackScheduled = false
     private var delayScheduled = false
     var startDelay: TimeInterval = 0.0
+    static func configuredStartDelayMs() -> Int {
+        max(0, min(15000, UserDefaults.standard.object(forKey: "cw.startDelayMs") as? Int ?? 0))
+    }
     var firstSendIncludesWiFi = true
     var onLog: ((String) -> Void)?
     var onFinished: ((String) -> Void)?
@@ -61,7 +66,8 @@ final class SameDeviceProbe {
         active = false; generation = UUID(); transport.stop(); transport.onData = nil; parser = IAP2Parser()
         identity = nil; configuration = nil; messageBytes = Data(); sequence = 0x10; acknowledgement = 0
         session = 1; lastPayloadSequence = nil; linked = false; authenticated = false; identified = false; requested = false; controlConnected = false
-        bonjourReady = false; bonjourAt = nil; pendingStart = nil; delayScheduled = false
+        bonjourReady = false; bonjourAt = nil; pendingStart = nil
+        resentAfterBonjour = false; fallbackScheduled = false; delayScheduled = false
     }
     func didConnectControl() {
         guard active else { return }
@@ -69,13 +75,15 @@ final class SameDeviceProbe {
         stage(CWL("CarPlay 控制连接已建立，正在协商会话"))
     }
     private func requestSession(_ configuration: ReceiverConfiguration, includeWiFi: Bool) throws {
-        let wifi = includeWiFi
-            ? try AccessoryMessages.WiFi(ssid: configuration.ssid, password: configuration.password, channel: configuration.wifiChannel)
-            : nil
-        onLog?(CWL("0x4301 参数：地址 {1}:{2}，Wi-Fi 参数组 {3}",
-            [String(describing: configuration.address), String(describing: configuration.port),
-             String(describing: includeWiFi ? CWL("包含") : CWL("省略"))]))
-        try send(AccessoryMessages.startSession(address: configuration.address, port: configuration.port,
+        let omitWiFi = !includeWiFi || UserDefaults.standard.bool(forKey: "cw.noWiFiGroup")
+        let wifi = omitWiFi ? nil : try AccessoryMessages.WiFi(ssid: configuration.ssid, password: configuration.password, channel: configuration.wifiChannel)
+        let address = UserDefaults.standard.bool(forKey: "cw.loopbackAddress") ? "127.0.0.1" : configuration.address
+        onLog?(CWL("0x4301 参数：地址 {1}:{2}，设备 {3}，名称「{4}」，Wi-Fi 组 {5}，SSID「{6}」（{7} 字符），密码 {8} 字符，信道 {9}",
+            [String(describing: address), String(describing: configuration.port), String(describing: configuration.deviceID),
+             String(describing: configuration.name), String(describing: omitWiFi ? CWL("不发") : CWL("发送")),
+             String(describing: configuration.ssid), String(configuration.ssid.utf8.count),
+             String(configuration.password.utf8.count), String(describing: configuration.wifiChannel)]))
+        try send(AccessoryMessages.startSession(address: address, port: configuration.port,
             deviceID: configuration.deviceID, wifi: wifi))
     }
 
@@ -83,15 +91,22 @@ final class SameDeviceProbe {
     func bonjourDidRegister() {
         if bonjourAt == nil { bonjourAt = ProcessInfo.processInfo.systemUptime }
         bonjourReady = true
-        guard active, !controlConnected, let pendingStart else { return }
-        self.pendingStart = nil
-        scheduleStart(pendingStart, generation: generation)
+        guard active, !controlConnected else { return }
+        if let pendingStart {
+            attemptStart(pendingStart, generation: generation)
+        } else if requested, !resentAfterBonjour, let configuration {
+            resentAfterBonjour = true
+            onLog?(CWL("AirPlay 服务通告完成，补发一次 0x4301"))
+            do { try requestSession(configuration, includeWiFi: firstSendIncludesWiFi) }
+            catch { onLog?(CWL("补发 0x4301 失败：{1}", [String(describing: error)])) }
+        }
     }
 
-    private func scheduleStart(_ configuration: ReceiverConfiguration, generation run: UUID) {
+    private func attemptStart(_ configuration: ReceiverConfiguration, generation run: UUID) {
         guard active, generation == run, !controlConnected else { return }
         guard bonjourReady, let registeredAt = bonjourAt else {
             onLog?(CWL("CarPlay 已可用，但 AirPlay Bonjour 尚未就绪，暂缓 0x4301"))
+            scheduleFallback(generation: run)
             return
         }
         let wait = registeredAt + max(0, startDelay) - ProcessInfo.processInfo.systemUptime
@@ -103,15 +118,31 @@ final class SameDeviceProbe {
             DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
                 guard let self else { return }
                 self.delayScheduled = false
-                self.beginStart(configuration, generation: run)
+                self.attemptStart(configuration, generation: run)
             }
             return
         }
         beginStart(configuration, generation: run)
     }
 
+    /// If the Bonjour announcement is delayed or fails, do not wait forever.
+    private func scheduleFallback(generation run: UUID) {
+        guard !fallbackScheduled else { return }
+        fallbackScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self, self.active, self.generation == run, !self.controlConnected else { return }
+            if !self.bonjourReady {
+                self.onLog?(CWL("等待 AirPlay 通告超时，按原样回复 0x4301"))
+                self.bonjourAt = ProcessInfo.processInfo.systemUptime - self.startDelay
+                self.bonjourReady = true
+            }
+            if let pending = self.pendingStart { self.attemptStart(pending, generation: run) }
+        }
+    }
+
     private func beginStart(_ configuration: ReceiverConfiguration, generation run: UUID) {
         guard active, generation == run, !controlConnected, !requested else { return }
+        pendingStart = nil
         do {
             try requestSession(configuration, includeWiFi: firstSendIncludesWiFi)
         } catch {
