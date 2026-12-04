@@ -1529,8 +1529,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         config.widthPhysicalMM = plan.iconWidthMM
         let iconSizeTitle = ReceiverConfiguration.iconSizes.first(where: { $0.widthMM == plan.iconWidthMM })?.title ?? CWL("屏幕独立值")
         let screenKey = screen.map { String(describing: $0.key) } ?? "无"
-        log(CWL("CarPlay 图标尺寸最终配置：档位={1}，屏幕={2}，widthPhysicalMM={3} mm",
-            [iconSizeTitle, screenKey, String(plan.iconWidthMM)]))
+        let iconSizeSource = followsCarScreen && screen?.iconWidthMM != nil ? "屏幕独立值" : "全局选择"
+        log(CWL("CarPlay 图标尺寸最终配置：档位={1}，来源={2}，屏幕={3}，widthPhysicalMM={4} mm，原生像素输出={5}",
+            [iconSizeTitle, iconSizeSource, screenKey, String(plan.iconWidthMM),
+             nativePixelOutputSwitch.isOn ? "开启" : "关闭"]))
         config.viewArea = DisplayViewArea.load(output: outputMode.rawValue)
         config.browserPerformance = selectedPerformance
         config.showTouches = showTouchesSwitch.isOn
