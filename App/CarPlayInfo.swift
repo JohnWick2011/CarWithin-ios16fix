@@ -15,7 +15,7 @@ enum CarPlayInfo {
     static let touchContacts = 2
     private static let displayFeatureKnobs = 0x02
     private static let displayFeatureHighFidelityTouch = 0x08
-    static let defaultWidthPhysicalMM = 200
+    static let defaultWidthPhysicalMM = 125
 
     /// AirPlay feature bit 26 is required by the iOS 16 compatibility profile.
     private static let airPlayFeatureBit26: UInt64 = 0x0400_0000
