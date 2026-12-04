@@ -3677,8 +3677,29 @@ extension ReceiverViewController {
             guard let screen = CarScreenStore.screens().first(where: { $0.key == key }) else { return [] }
             let choices: [(title: String, width: Int?)] =
                 [(CWL("跟随默认"), nil)] + ReceiverConfiguration.iconSizes.map { ($0.title, Optional($0.widthMM)) }
-            let rows = choices.map { choice in
-                var row = SettingsRow.action(choice.title) { CarScreenStore.setIconWidth(choice.width, for: key) }
+            let rows = choices.map { [unowned self] choice in
+                var row = SettingsRow.action(choice.title) {
+                    CarScreenStore.setIconWidth(choice.width, for: key)
+                    // Keep the in-memory screen snapshot in sync with the persistent per-screen
+                    // override. targetScreen prefers reportedScreen, so a stale snapshot here
+                    // would otherwise silently restore the old width on the next start.
+                    if var reported = self.reportedScreen, reported.key == key {
+                        reported.iconWidthMM = choice.width
+                        self.reportedScreen = reported
+                    }
+                    let defaults = UserDefaults.standard
+                    let globalWidth = defaults.object(forKey: "widthPhysicalMM") as? Int
+                        ?? CarPlayInfo.defaultWidthPhysicalMM
+                    let displayedWidth = choice.width ?? globalWidth
+                    self.iconSizeControl.selectedSegmentIndex = ReceiverConfiguration.iconSizes.firstIndex {
+                        $0.widthMM == displayedWidth
+                    } ?? 0
+                    self.log(CWL("CarPlay 屏幕独立图标尺寸已更新：屏幕={1}，尺寸={2}，物理宽度={3} mm，原生像素输出={4}",
+                        [key, choice.title, String(displayedWidth),
+                         self.nativePixelOutputSwitch.isOn ? "开启" : "关闭"]))
+                    self.updateVideoAspect()
+                    self.reloadVisibleSettings()
+                }
                 row.checked = { screen.iconWidthMM == choice.width }
                 return row
             }
