@@ -3,12 +3,7 @@
 import Foundation
 
 enum CarPlayInfo {
-    /// Keep a distinct display identity for each declared physical width. Some iOS builds may
-    /// retain display geometry against the display UUID; changing width must not reuse that cache.
-    private static func displayID(forPhysicalWidthMM width: Int) -> String {
-        let suffix = String(format: "%012d", max(1, min(width, 999_999_999_999)))
-        return "b7e6c5a0-1111-4000-8000-\(suffix)"
-    }
+    static let displayID = "b7e6c5a0-1111-4000-8000-000000000001"
     /// HID device uuids; reports name them in hidSendReport.
     enum HID {
         static let touch = "2a2a2a2a"
@@ -66,7 +61,7 @@ enum CarPlayInfo {
         view["safeArea"] = safe
         // Explicit single-area layout metadata for the main CarPlay display.
         let widthPhysical = config.widthPhysicalMM
-        let displayUUID = displayID(forPhysicalWidthMM: widthPhysical)
+        let displayUUID = displayID
         let heightPhysical = max(1, Int((Double(widthPhysical) * Double(config.height) / Double(config.width)).rounded()))
         let display: [String: Any] = ["uuid": displayUUID, "type": 110, "maxFPS": sanitizedFPS(config.maxFPS),
             "widthPixels": config.width, "heightPixels": config.height,
