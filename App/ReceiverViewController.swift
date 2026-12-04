@@ -115,6 +115,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// 0 = follow the head unit's screen, 1 = the fixed resolution.
     private let sizeModeControl = ChoiceMenu(items: [CWL("跟随车机"), CWL("固定尺寸")])
     private let iconSizeControl = ChoiceMenu(items: ReceiverConfiguration.iconSizes.map { "\($0.title)（\($0.widthMM) mm）" })
+    /// Experimental: bypass the 720P cap and send the head unit's native pixel dimensions.
+    private let nativePixelOutputSwitch = UISwitch()
     private let autoRestartSwitch = UISwitch()
     private let noBonjourStartGateSwitch = UISwitch()
     private let performanceControl = ChoiceMenu(items: BrowserPerformance.allCases.map(\.title))
@@ -1175,6 +1177,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         defaults.set(["auto", "h264", "h265"][max(0, codecControl.selectedSegmentIndex)], forKey: "videoCodec")
         defaults.set(sizeModeControl.selectedSegmentIndex, forKey: "displaySizeMode")
         defaults.set(ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM, forKey: "widthPhysicalMM")
+        defaults.set(nativePixelOutputSwitch.isOn, forKey: "nativePixelOutputExperiment")
         defaults.set(selectedPerformance.rawValue, forKey: "browserPerformance")
         defaults.set(autoRestartSwitch.isOn, forKey: "autoRestart")
         defaults.set(showTouchesSwitch.isOn, forKey: "showTouches")
@@ -1238,6 +1241,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if outputMode != .browser { capArea = min(capArea, 1920 * 1080) }
         if followsCarScreen, let screen {
             width = screen.width; height = screen.height
+            if nativePixelOutputSwitch.isOn {
+                // Experimental A/B test: keep the reported screen's native pixel dimensions
+                // instead of the usual 720P pixel-area cap. Retain each output's hard limit.
+                let outputLimit = outputMode == .browser ? 3840 * 2160 : 1920 * 1080
+                capArea = min(screen.width * screen.height, outputLimit)
+            }
         }
         // Scale down, keeping the aspect ratio, to the chosen maximum area and 3840 per side.
         var scale = min(1, (Double(capArea) / Double(width * height)).squareRoot(), 3840 / Double(max(width, height)))
@@ -2542,7 +2551,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         aspectRatioControl.isEnabled = value
         frameRateControl.isEnabled = value
         codecControl.isEnabled = value
-        [sizeModeControl, iconSizeControl, performanceControl].forEach { $0.isEnabled = value }
+        [sizeModeControl, iconSizeControl, nativePixelOutputSwitch, performanceControl].forEach { $0.isEnabled = value }
         [autoRestartSwitch, showTouchesSwitch, carButtonSwitch].forEach { $0.isEnabled = value }
         driveControl.isEnabled = value
         bluetoothSetupSwitch.isEnabled = value
@@ -2843,13 +2852,14 @@ extension ReceiverViewController {
         let savedWidth = defaults.object(forKey: "widthPhysicalMM") as? Int ?? CarPlayInfo.defaultWidthPhysicalMM
         iconSizeControl.selectedSegmentIndex = ReceiverConfiguration.iconSizes.firstIndex { $0.widthMM == savedWidth }
             ?? ReceiverConfiguration.iconSizes.firstIndex { $0.widthMM == CarPlayInfo.defaultWidthPhysicalMM } ?? 0
+        nativePixelOutputSwitch.isOn = defaults.bool(forKey: "nativePixelOutputExperiment")
         performanceControl.selectedSegmentIndex = BrowserPerformance.allCases.firstIndex(of:
             BrowserPerformance(rawValue: defaults.string(forKey: "browserPerformance") ?? "") ?? .auto) ?? 0
         autoRestartSwitch.isOn = defaults.object(forKey: "autoRestart") as? Bool ?? false
         showTouchesSwitch.isOn = defaults.bool(forKey: "showTouches")
         carButtonSwitch.isOn = defaults.object(forKey: "carButton") as? Bool ?? true
         let displayControls: [UIControl] = [resolutionControl, aspectRatioControl, sizeModeControl, frameRateControl, codecControl, iconSizeControl,
-                                            performanceControl, autoRestartSwitch, showTouchesSwitch, carButtonSwitch]
+                                            nativePixelOutputSwitch, performanceControl, autoRestartSwitch, showTouchesSwitch, carButtonSwitch]
         displayControls.forEach { $0.addTarget(self, action: #selector(displaySettingChanged(_:)), for: .valueChanged) }
         appearanceControl.selectedSegmentIndex = defaults.integer(forKey: "carPlayAppearance")
         appearanceControl.addTarget(self, action: #selector(appearanceChanged), for: .valueChanged)
@@ -3531,6 +3541,9 @@ extension ReceiverViewController {
                 }) { [unowned self] in self.screensPage() })
             }
             size.append(.control(followsCarScreen ? CWL("最高分辨率") : CWL("分辨率"), icon: ("arrow.up.left.and.arrow.down.right", .systemGreen), resolutionControl))
+            if followsCarScreen {
+                size.append(.control(CWL("原生像素输出（实验）"), icon: ("viewfinder", .systemOrange), nativePixelOutputSwitch))
+            }
             if !followsCarScreen {
                 size.append(.control(CWL("画面比例"), icon: ("aspectratio", .systemGreen), aspectRatioControl))
             }
@@ -3542,6 +3555,9 @@ extension ReceiverViewController {
                 SettingsSection(footer: (followsCarScreen
                     ? CWL("启动时先用勾选的屏幕或最近一次设置。第一个网页接管后，窗口尺寸变化会在 CarWithin 回到前台时应用。更大的窗口按最高分辨率等比缩小。")
                     : CWL("选择比例后按分辨率档位计算尺寸，短边至少 320 像素，实际值见下方。2K/4K 会增加发热和带宽。"))
+                    + (followsCarScreen && nativePixelOutputSwitch.isOn
+                        ? CWL("\n实验模式：绕过常规 720P 像素面积限制，优先发送车机原生分辨率；更高分辨率会增加解码负载。")
+                        : "")
                     + (!followsCarScreen && outputMode != .browser ? CWL("\n此输出受 1920×1080 限制，较长的竖屏比例以实际尺寸为准。") : "")
                     + CWL("\n下次启动：{1}×{2} · {3} FPS · {4}", [String(describing: plan.width), String(describing: plan.height), String(describing: plan.fps), String(describing: plan.codec.displayName)]), size),
                 SettingsSection(footer: CWL("自动帧率根据主网页选择 30 或 60 FPS。支持 H.265 的主网页会优先使用 H.265。"), [
