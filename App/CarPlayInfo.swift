@@ -3,7 +3,12 @@
 import Foundation
 
 enum CarPlayInfo {
-    static let displayID = "b7e6c5a0-1111-4000-8000-000000000001"
+    /// Keep a distinct display identity for each declared physical width. Some iOS builds may
+    /// retain display geometry against the display UUID; changing width must not reuse that cache.
+    private static func displayID(forPhysicalWidthMM width: Int) -> String {
+        let suffix = String(format: "%012d", max(1, min(width, 999_999_999_999)))
+        return "b7e6c5a0-1111-4000-8000-\(suffix)"
+    }
     /// HID device uuids; reports name them in hidSendReport.
     enum HID {
         static let touch = "2a2a2a2a"
@@ -61,8 +66,9 @@ enum CarPlayInfo {
         view["safeArea"] = safe
         // Explicit single-area layout metadata for the main CarPlay display.
         let widthPhysical = config.widthPhysicalMM
+        let displayUUID = displayID(forPhysicalWidthMM: widthPhysical)
         let heightPhysical = max(1, Int((Double(widthPhysical) * Double(config.height) / Double(config.width)).rounded()))
-        let display: [String: Any] = ["uuid": displayID, "type": 110, "maxFPS": sanitizedFPS(config.maxFPS),
+        let display: [String: Any] = ["uuid": displayUUID, "type": 110, "maxFPS": sanitizedFPS(config.maxFPS),
             "widthPixels": config.width, "heightPixels": config.height,
             "widthPhysical": widthPhysical, "heightPhysical": heightPhysical,
             "features": displayFeatureHighFidelityTouch | displayFeatureKnobs, "primaryInputDevice": 1,
@@ -76,10 +82,10 @@ enum CarPlayInfo {
         let modes: [String: Any] = ["resources": resources, "appStates": [
             ["appStateID": 2, "state": false], ["appStateID": 1, "speechMode": -1], ["appStateID": 3, "state": false]]]
         let hidDevices = [
-            hidDevice(HID.touch, name: CWL("CarWithin 触控屏"), descriptor: touchDescriptor(width: config.width, height: config.height)),
-            hidDevice(HID.knob, name: CWL("CarWithin 旋钮"), descriptor: knobDescriptor),
-            hidDevice(HID.media, name: CWL("CarWithin 多媒体键"), descriptor: mediaDescriptor),
-            hidDevice(HID.telephony, name: CWL("CarWithin 电话键"), descriptor: telephonyDescriptor)
+            hidDevice(HID.touch, name: CWL("CarWithin 触控屏"), displayUUID: displayUUID, descriptor: touchDescriptor(width: config.width, height: config.height)),
+            hidDevice(HID.knob, name: CWL("CarWithin 旋钮"), displayUUID: displayUUID, descriptor: knobDescriptor),
+            hidDevice(HID.media, name: CWL("CarWithin 多媒体键"), displayUUID: displayUUID, descriptor: mediaDescriptor),
+            hidDevice(HID.telephony, name: CWL("CarWithin 电话键"), displayUUID: displayUUID, descriptor: telephonyDescriptor)
         ]
         var info: [String: Any] = ["sourceVersion": "509.11", "features": NSNumber(value: features(audio: config.audioEnabled)), "statusFlags": 4,
             "model": "CarWithin1,1", "manufacturer": "CarWithin", "deviceID": config.deviceID,
@@ -132,9 +138,9 @@ enum CarPlayInfo {
         return width == height && (1...192).contains(width) ? width : nil
     }
 
-    private static func hidDevice(_ uuid: String, name: String, descriptor: Data) -> [String: Any] {
+    private static func hidDevice(_ uuid: String, name: String, displayUUID: String, descriptor: Data) -> [String: Any] {
         ["hidProductID": 1, "hidVendorID": 2, "hidCountryCode": 0, "uuid": uuid, "name": name,
-         "displayUUID": displayID, "hidDescriptor": descriptor]
+         "displayUUID": displayUUID, "hidDescriptor": descriptor]
     }
 
     // MARK: HID reports
