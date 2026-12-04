@@ -153,6 +153,24 @@ struct ReceiverConfiguration {
         return random.map { String(format: "%02X", $0) }.joined(separator: ":")
     }
 
+    /// Experimental identity namespace: give each declared CarPlay screen width a stable
+    /// accessory ID so iOS can create a separate display profile instead of reusing the
+    /// geometry cached for the original accessory identity.
+    static func displayProfileDeviceID(base: String, physicalWidthMM: Int) -> String {
+        let seed = "\(base.uppercased())|CarPlayWidth=\(physicalWidthMM)"
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        for byte in seed.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 1_099_511_628_211
+        }
+        var bytes = (0..<6).map { index in
+            UInt8(truncatingIfNeeded: hash >> (8 * (5 - index)))
+        }
+        // Locally administered, unicast MAC address, matching freshDeviceID() semantics.
+        bytes[0] = (bytes[0] & 0xfc) | 0x02
+        return bytes.map { String(format: "%02X", $0) }.joined(separator: ":")
+    }
+
     func validate(requiresLocalAddress: Bool = true, requiresWiFiCredentials: Bool = true) throws {
         var parsed = in_addr()
         guard inet_pton(AF_INET, address, &parsed) == 1 else {
