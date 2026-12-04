@@ -879,6 +879,11 @@ final class NativeReceiver {
         case ("GET", "/info"), ("POST", "/info"):
             let info = CarPlayInfo.build(configuration)
             let displays = info["displays"] as? [[String: Any]] ?? []
+            let infoDeviceID = info["deviceID"] as? String ?? "missing"
+            let infoBluetoothIDs = info["bluetoothIDs"] as? [String] ?? []
+            let infoDisplayUUIDs = displays.compactMap { $0["uuid"] as? String }
+            log(CWL("/info 身份诊断：deviceID={1}，bluetoothIDs={2}，displayUUIDs={3}",
+                    [infoDeviceID, String(describing: infoBluetoothIDs), String(describing: infoDisplayUUIDs)]))
             let displayTypes = displays.compactMap { ($0["type"] as? NSNumber)?.intValue }
             let displaySizes = displays.map { display in
                 let pixels = "\((display["widthPixels"] as? NSNumber)?.intValue ?? 0)x\((display["heightPixels"] as? NSNumber)?.intValue ?? 0)"
