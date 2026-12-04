@@ -1155,6 +1155,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 reportedScreen = reported
             }
         }
+        if sender === iconSizeControl {
+            let options = ReceiverConfiguration.iconSizes
+            let selected = options[min(max(0, iconSizeControl.selectedSegmentIndex), options.count - 1)]
+            let screen = targetScreen
+            let screenKey = screen.map { String(describing: $0.key) } ?? "无"
+            let screenWidth = screen.map { String(describing: $0.iconWidthMM) } ?? "无"
+            log(CWL("CarPlay 图标尺寸选择：档位={1}，宽度={2} mm，跟随车机={3}，屏幕={4}，屏幕独立尺寸={5}",
+                [selected.title, String(selected.widthMM), followsCarScreen ? "是" : "否", screenKey, screenWidth]))
+        }
         updateVideoAspect()
         reloadVisibleSettings()
     }
@@ -1509,7 +1518,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         config.width = plan.width; config.height = plan.height
         config.maxFPS = plan.fps; config.videoCodec = plan.codec
         config.widthPhysicalMM = plan.iconWidthMM
-        log(CWL("CarPlay 图标大小设置：物理屏幕宽度 {1} mm", [String(describing: plan.iconWidthMM)]))
+        let iconSizeTitle = ReceiverConfiguration.iconSizes.first(where: { $0.widthMM == plan.iconWidthMM })?.title ?? CWL("屏幕独立值")
+        let screenKey = screen.map { String(describing: $0.key) } ?? "无"
+        log(CWL("CarPlay 图标尺寸最终配置：档位={1}，屏幕={2}，widthPhysicalMM={3} mm",
+            [iconSizeTitle, screenKey, String(plan.iconWidthMM)]))
         config.viewArea = DisplayViewArea.load(output: outputMode.rawValue)
         config.browserPerformance = selectedPerformance
         config.showTouches = showTouchesSwitch.isOn
@@ -2829,7 +2841,8 @@ extension ReceiverViewController {
         frameRateControl.selectedSegmentIndex = [0: 0, 30: 1, 60: 2][defaults.object(forKey: "displayMaxFPS") as? Int ?? 60] ?? 2
         codecControl.selectedSegmentIndex = ["auto": 0, "h264": 1, "h265": 2][defaults.string(forKey: "videoCodec") ?? "h264"] ?? 1
         let savedWidth = defaults.object(forKey: "widthPhysicalMM") as? Int ?? CarPlayInfo.defaultWidthPhysicalMM
-        iconSizeControl.selectedSegmentIndex = ReceiverConfiguration.iconSizes.firstIndex { $0.widthMM == savedWidth } ?? 1
+        iconSizeControl.selectedSegmentIndex = ReceiverConfiguration.iconSizes.firstIndex { $0.widthMM == savedWidth }
+            ?? ReceiverConfiguration.iconSizes.firstIndex { $0.widthMM == CarPlayInfo.defaultWidthPhysicalMM } ?? 0
         performanceControl.selectedSegmentIndex = BrowserPerformance.allCases.firstIndex(of:
             BrowserPerformance(rawValue: defaults.string(forKey: "browserPerformance") ?? "") ?? .auto) ?? 0
         autoRestartSwitch.isOn = defaults.object(forKey: "autoRestart") as? Bool ?? false
