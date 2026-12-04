@@ -1982,6 +1982,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
             if !restartingAutomatically { autoRestarts = 0; lightLevel = 0; reportedScreen = nil; primaryViewer = nil }
             configureDisplay(&config)
+            let baseAccessoryID = config.deviceID
+            config.deviceID = ReceiverConfiguration.displayProfileDeviceID(
+                base: baseAccessoryID, physicalWidthMM: config.widthPhysicalMM)
+            log(CWL("实验性显示配置身份：物理宽度={1} mm，基础配件标识={2}，本次配件标识={3}",
+                    [String(config.widthPhysicalMM), baseAccessoryID, config.deviceID]))
             do { try config.validate(requiresWiFiCredentials: requiresWiFiCredentials) } catch {
                 stopVehicleProjection()
                 log(CWL("无法启动本机 CarPlay：{1}", [String(describing: error.localizedDescription)]))
