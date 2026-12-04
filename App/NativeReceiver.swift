@@ -885,6 +885,14 @@ final class NativeReceiver {
                 let physical = "\((display["widthPhysical"] as? NSNumber)?.intValue ?? 0)x\((display["heightPhysical"] as? NSNumber)?.intValue ?? 0) mm"
                 return "\(pixels) / \(physical)"
             }
+            let densitySummary = displays.map { display -> String in
+                let pixelWidth = (display["widthPixels"] as? NSNumber)?.doubleValue ?? 0
+                let pixelHeight = (display["heightPixels"] as? NSNumber)?.doubleValue ?? 0
+                let physicalWidth = (display["widthPhysical"] as? NSNumber)?.doubleValue ?? 0
+                let physicalHeight = (display["heightPhysical"] as? NSNumber)?.doubleValue ?? 0
+                guard physicalWidth > 0, physicalHeight > 0 else { return "未知" }
+                return String(format: "%.2f×%.2f px/mm", pixelWidth / physicalWidth, pixelHeight / physicalHeight)
+            }
             let viewAreaSummaries = displays.map { display -> String in
                 let areas = display["viewAreas"] as? [[String: Any]] ?? []
                 let rects = areas.map { area -> String in
@@ -893,10 +901,10 @@ final class NativeReceiver {
                 }
                 return "initial=\(display["initialViewArea"] ?? "missing"), areas=[\(rects.joined(separator: " | "))]"
             }
-            log(CWL("响应 /info：显示器数量={1}，类型={2}，尺寸={3}，配置物理宽度={4} mm，hevcInfo={5}，modes={6}",
+            log(CWL("响应 /info：显示器数量={1}，类型={2}，尺寸={3}，像素密度={4}，配置物理宽度={5} mm，hevcInfo={6}，modes={7}",
                 [String(describing: displays.count), String(describing: displayTypes),
-                 String(describing: displaySizes), String(configuration.widthPhysicalMM),
-                 String(describing: info["hevcInfo"] != nil),
+                 String(describing: displaySizes), String(describing: densitySummary),
+                 String(configuration.widthPhysicalMM), String(describing: info["hevcInfo"] != nil),
                  String(describing: (info["modes"] as? [String: Any])?.keys.sorted() ?? [])]))
             log(CWL("/info 主屏 viewAreas 诊断：{1}", [viewAreaSummaries.joined(separator: "; ")]))
             return RTSPResponse(body: try PropertyListSerialization.data(fromPropertyList: info, format: .binary, options: 0),
