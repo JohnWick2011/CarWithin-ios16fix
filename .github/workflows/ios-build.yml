@@ -11,6 +11,7 @@ on:
       - feat/auto-start-wifi-preset-guard-20261204
       - exp/carplay-display-scale-20261204
       - exp/carplay-size-accessory-identity-20261204
+      # Build includes the latest width-scoped accessory identity diagnostics.
   workflow_dispatch:
 
 jobs:
