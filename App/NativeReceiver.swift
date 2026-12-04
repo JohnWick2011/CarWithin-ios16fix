@@ -881,7 +881,9 @@ final class NativeReceiver {
             let displays = info["displays"] as? [[String: Any]] ?? []
             let displayTypes = displays.compactMap { ($0["type"] as? NSNumber)?.intValue }
             let displaySizes = displays.map { display in
-                "\((display["widthPixels"] as? NSNumber)?.intValue ?? 0)x\((display["heightPixels"] as? NSNumber)?.intValue ?? 0)"
+                let pixels = "\((display["widthPixels"] as? NSNumber)?.intValue ?? 0)x\((display["heightPixels"] as? NSNumber)?.intValue ?? 0)"
+                let physical = "\((display["widthPhysical"] as? NSNumber)?.intValue ?? 0)x\((display["heightPhysical"] as? NSNumber)?.intValue ?? 0) mm"
+                return "\(pixels) / \(physical)"
             }
             let viewAreaSummaries = displays.map { display -> String in
                 let areas = display["viewAreas"] as? [[String: Any]] ?? []
