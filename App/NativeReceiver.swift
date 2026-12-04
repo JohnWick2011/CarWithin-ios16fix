@@ -882,8 +882,11 @@ final class NativeReceiver {
             let infoDeviceID = info["deviceID"] as? String ?? "missing"
             let infoBluetoothIDs = info["bluetoothIDs"] as? [String] ?? []
             let infoDisplayUUIDs = displays.compactMap { $0["uuid"] as? String }
-            log(CWL("/info 身份诊断：deviceID={1}，bluetoothIDs={2}，displayUUIDs={3}",
-                    [infoDeviceID, String(describing: infoBluetoothIDs), String(describing: infoDisplayUUIDs)]))
+            let infoModel = info["model"] as? String ?? "missing"
+            let infoManufacturer = info["manufacturer"] as? String ?? "missing"
+            log(CWL("/info 配件身份诊断：model={1}，manufacturer={2}，name={3}，deviceID={4}，bluetoothIDs={5}，displayUUIDs={6}",
+                    [infoModel, infoManufacturer, String(describing: info["name"] ?? "missing"),
+                     infoDeviceID, String(describing: infoBluetoothIDs), String(describing: infoDisplayUUIDs)]))
             let displayTypes = displays.compactMap { ($0["type"] as? NSNumber)?.intValue }
             let displaySizes = displays.map { display in
                 let pixels = "\((display["widthPixels"] as? NSNumber)?.intValue ?? 0)x\((display["heightPixels"] as? NSNumber)?.intValue ?? 0)"
