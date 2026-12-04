@@ -1145,18 +1145,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     @objc private func displaySettingChanged(_ sender: UIControl) {
         guard !running else { return }
         saveDisplaySettings()
-        // A direct choice on the main display page should also replace the
-        // current screen's saved override; otherwise that stale per-screen
-        // value silently wins over the newly selected size on the next start.
-        if sender === iconSizeControl, followsCarScreen,
-           let screen = targetScreen {
-            let width = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
-            CarScreenStore.setIconWidth(width, for: screen.key)
-            if var reported = reportedScreen, reported.key == screen.key {
-                reported.iconWidthMM = width
-                reportedScreen = reported
-            }
-        }
+        // 图标大小只由「画面」页面的全局控件管理，不再写入逐屏覆盖值。
         if sender === iconSizeControl {
             let options = ReceiverConfiguration.iconSizes
             let selected = options[min(max(0, iconSizeControl.selectedSegmentIndex), options.count - 1)]
@@ -1274,8 +1263,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         default: codec = screen?.supportsH265 == true ? .h265 : .h264
         }
         if outputMode != .browser { codec = .h264 }
-        let defaultIconWidth = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
-        let iconWidth = followsCarScreen ? screen?.iconWidthMM ?? defaultIconWidth : defaultIconWidth
+        let iconWidth = ReceiverConfiguration.iconSizes[max(0, min(iconSizeControl.selectedSegmentIndex,
+                                                                       ReceiverConfiguration.iconSizes.count - 1))].widthMM
         return DisplayPlan(width: width, height: height, fps: fps, codec: codec, iconWidthMM: iconWidth)
     }
     private func refreshScreenMenu() { reloadVisibleSettings() }
@@ -1527,11 +1516,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         config.width = plan.width; config.height = plan.height
         config.maxFPS = plan.fps; config.videoCodec = plan.codec
         config.widthPhysicalMM = plan.iconWidthMM
-        let iconSizeTitle = ReceiverConfiguration.iconSizes.first(where: { $0.widthMM == plan.iconWidthMM })?.title ?? CWL("屏幕独立值")
+        let iconSizeTitle = ReceiverConfiguration.iconSizes.first(where: { $0.widthMM == plan.iconWidthMM })?.title ?? CWL("未知")
         let screenKey = screen.map { String(describing: $0.key) } ?? "无"
-        let iconSizeSource = followsCarScreen && screen?.iconWidthMM != nil ? "屏幕独立值" : "全局选择"
-        log(CWL("CarPlay 图标尺寸最终配置：档位={1}，来源={2}，屏幕={3}，widthPhysicalMM={4} mm，原生像素输出={5}",
-            [iconSizeTitle, iconSizeSource, screenKey, String(plan.iconWidthMM),
+        log(CWL("CarPlay 图标尺寸最终配置：档位={1}，来源=全局设置，屏幕={2}，widthPhysicalMM={3} mm，原生像素输出={4}",
+            [iconSizeTitle, screenKey, String(plan.iconWidthMM),
              nativePixelOutputSwitch.isOn ? "开启" : "关闭"]))
         config.viewArea = DisplayViewArea.load(output: outputMode.rawValue)
         config.browserPerformance = selectedPerformance
@@ -3660,52 +3648,9 @@ extension ReceiverViewController {
             var latest = SettingsRow.action(CWL("不勾选，使用最近一次")) { CarScreenStore.setDefault(nil) }
             latest.checked = { CarScreenStore.defaultKeyValue == nil }
             rows.append(latest)
-            let iconRows = screens.map { screen in
-                SettingsRow.page(screen.title, detail: {
-                    ReceiverConfiguration.iconSizes.first { $0.widthMM == screen.iconWidthMM }?.title ?? CWL("跟随默认")
-                }) { [unowned self] in
-                    self.screenIconSizePage(key: screen.key, title: screen.title)
-                }
-            }
             return [
-                SettingsSection(footer: CWL("启动时使用勾选的屏幕。左滑可删除。"), rows),
-                SettingsSection(CWL("按屏幕设置图标大小"), iconRows)
+                SettingsSection(footer: CWL("启动时使用勾选的屏幕。左滑可删除。图标大小统一使用「画面」页面中的全局设置。"), rows)
             ]
-        }
-    }
-
-    private func screenIconSizePage(key: String, title: String) -> SettingsPageController {
-        page(title) {
-            guard let screen = CarScreenStore.screens().first(where: { $0.key == key }) else { return [] }
-            let choices: [(title: String, width: Int?)] =
-                [(CWL("跟随默认"), nil)] + ReceiverConfiguration.iconSizes.map { ($0.title, Optional($0.widthMM)) }
-            let rows = choices.map { [unowned self] choice in
-                var row = SettingsRow.action(choice.title) {
-                    CarScreenStore.setIconWidth(choice.width, for: key)
-                    // Keep the in-memory screen snapshot in sync with the persistent per-screen
-                    // override. targetScreen prefers reportedScreen, so a stale snapshot here
-                    // would otherwise silently restore the old width on the next start.
-                    if var reported = self.reportedScreen, reported.key == key {
-                        reported.iconWidthMM = choice.width
-                        self.reportedScreen = reported
-                    }
-                    let defaults = UserDefaults.standard
-                    let globalWidth = defaults.object(forKey: "widthPhysicalMM") as? Int
-                        ?? CarPlayInfo.defaultWidthPhysicalMM
-                    let displayedWidth = choice.width ?? globalWidth
-                    self.iconSizeControl.selectedSegmentIndex = ReceiverConfiguration.iconSizes.firstIndex {
-                        $0.widthMM == displayedWidth
-                    } ?? 0
-                    self.log(CWL("CarPlay 屏幕独立图标尺寸已更新：屏幕={1}，尺寸={2}，物理宽度={3} mm，原生像素输出={4}",
-                        [key, choice.title, String(displayedWidth),
-                         self.nativePixelOutputSwitch.isOn ? "开启" : "关闭"]))
-                    self.updateVideoAspect()
-                    self.reloadVisibleSettings()
-                }
-                row.checked = { screen.iconWidthMM == choice.width }
-                return row
-            }
-            return [SettingsSection(footer: CWL("设置会在下次使用这块屏幕时应用。"), rows)]
         }
     }
 
