@@ -893,9 +893,10 @@ final class NativeReceiver {
                 }
                 return "initial=\(display["initialViewArea"] ?? "missing"), areas=[\(rects.joined(separator: " | "))]"
             }
-            log(CWL("响应 /info：显示器数量={1}，类型={2}，尺寸={3}，hevcInfo={4}，modes={5}",
+            log(CWL("响应 /info：显示器数量={1}，类型={2}，尺寸={3}，配置物理宽度={4} mm，hevcInfo={5}，modes={6}",
                 [String(describing: displays.count), String(describing: displayTypes),
-                 String(describing: displaySizes), String(describing: info["hevcInfo"] != nil),
+                 String(describing: displaySizes), String(configuration.widthPhysicalMM),
+                 String(describing: info["hevcInfo"] != nil),
                  String(describing: (info["modes"] as? [String: Any])?.keys.sorted() ?? [])]))
             log(CWL("/info 主屏 viewAreas 诊断：{1}", [viewAreaSummaries.joined(separator: "; ")]))
             return RTSPResponse(body: try PropertyListSerialization.data(fromPropertyList: info, format: .binary, options: 0),
