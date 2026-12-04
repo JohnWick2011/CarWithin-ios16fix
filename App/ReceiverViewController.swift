@@ -1140,9 +1140,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return true
         } catch { passwordStatus.text = CWL("保存 Wi-Fi 预设失败：{1}", [String(describing: error.localizedDescription)]); return false }
     }
-    @objc private func displaySettingChanged() {
+    @objc private func displaySettingChanged(_ sender: UIControl) {
         guard !running else { return }
         saveDisplaySettings()
+        // A direct choice on the main display page should also replace the
+        // current screen's saved override; otherwise that stale per-screen
+        // value silently wins over the newly selected size on the next start.
+        if sender === iconSizeControl, followsCarScreen,
+           let screen = targetScreen {
+            let width = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
+            CarScreenStore.setIconWidth(width, for: screen.key)
+            if var reported = reportedScreen, reported.key == screen.key {
+                reported.iconWidthMM = width
+                reportedScreen = reported
+            }
+        }
         updateVideoAspect()
         reloadVisibleSettings()
     }
@@ -1497,6 +1509,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         config.width = plan.width; config.height = plan.height
         config.maxFPS = plan.fps; config.videoCodec = plan.codec
         config.widthPhysicalMM = plan.iconWidthMM
+        log(CWL("CarPlay 图标大小设置：物理屏幕宽度 {1} mm", [String(describing: plan.iconWidthMM)]))
         config.viewArea = DisplayViewArea.load(output: outputMode.rawValue)
         config.browserPerformance = selectedPerformance
         config.showTouches = showTouchesSwitch.isOn
