@@ -547,6 +547,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         var cfmoto: Bool { self == .cfmoto5 || self == .cfmoto62 || self == .honda }
         var usesInstrumentWiFi: Bool { motorcycleProfile != nil || cfmoto || self == .tailing || isZXMoto || zeehoProfile != nil || ninebotMode != nil }
+        var usesInstrumentIconScaling: Bool { usesInstrumentWiFi || self == .carLife }
     }
     private var airPlayStreamID: UUID?
     private var airPlayStreamURL: URL?
@@ -1308,7 +1309,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// adapter scales/encodes into the instrument's own negotiated or fixed size.
     private func makeDisplayPlan(width: Int, height: Int, fps: Int, codec: VideoCodec,
                                  iconWidthMM: Int) -> DisplayPlan {
-        guard outputMode.usesInstrumentWiFi else {
+        guard outputMode.usesInstrumentIconScaling else {
             return DisplayPlan(width: width, height: height, fps: fps, codec: codec, iconWidthMM: iconWidthMM)
         }
         let scale = ReceiverConfiguration.iconRenderScale(forWidthPresetMM: iconWidthMM)
@@ -1640,8 +1641,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         config.rightHandDrive = driveControl.selectedSegmentIndex == 1
         config.width = plan.width; config.height = plan.height
         config.maxFPS = plan.fps; config.videoCodec = plan.codec
-        config.widthPhysicalMM = outputMode.usesInstrumentWiFi ? CarPlayInfo.defaultWidthPhysicalMM : plan.iconWidthMM
-        if outputMode.usesInstrumentWiFi {
+        config.widthPhysicalMM = outputMode.usesInstrumentIconScaling ? CarPlayInfo.defaultWidthPhysicalMM : plan.iconWidthMM
+        if outputMode.usesInstrumentIconScaling {
             let iconPreset = ReceiverConfiguration.iconSizes.first { $0.widthMM == plan.iconWidthMM }
                 ?? ReceiverConfiguration.iconSizes[0]
             let scale = ReceiverConfiguration.iconRenderScale(forWidthPresetMM: plan.iconWidthMM)
