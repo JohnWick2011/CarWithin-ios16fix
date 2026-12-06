@@ -79,8 +79,8 @@ struct ReceiverConfiguration {
         case 240..<260: return 1.35
         case 200..<240: return 1.2
         case 160..<200: return 1.1
-        case 100..<140: return 1.25
-        default: return 1.5
+        case 100..<140: return 1.65
+        default: return 1.8
         }
     }
 
