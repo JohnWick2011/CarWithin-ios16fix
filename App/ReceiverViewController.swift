@@ -1389,7 +1389,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         default: codec = screen?.supportsH265 == true ? .h265 : .h264
         }
         if outputMode != .browser { codec = .h264 }
-        let defaultIconWidth = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
         let iconWidth = selectedIconWidth(for: screen)
         return makeDisplayPlan(width: width, height: height, fps: fps, codec: codec, iconWidthMM: iconWidth)
     }
@@ -1641,12 +1640,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         config.rightHandDrive = driveControl.selectedSegmentIndex == 1
         config.width = plan.width; config.height = plan.height
         config.maxFPS = plan.fps; config.videoCodec = plan.codec
-        let iconIndex = min(ReceiverConfiguration.iconSizes.count - 1, max(0, iconSizeControl.selectedSegmentIndex))
-        let iconPreset = ReceiverConfiguration.iconSizes[iconIndex]
         config.widthPhysicalMM = outputMode.usesInstrumentWiFi ? CarPlayInfo.defaultWidthPhysicalMM : plan.iconWidthMM
-        if outputMode == .honda {
-            let scale = ReceiverConfiguration.iconRenderScale(forWidthPresetMM: iconPreset.widthMM)
-            log(CWL("本田图标档位：{1}（{2}×），CarPlay 渲染分辨率：{3}×{4}；仪表输出按 PXC 协商尺寸",
+        if outputMode.usesInstrumentWiFi {
+            let iconPreset = ReceiverConfiguration.iconSizes.first { $0.widthMM == plan.iconWidthMM }
+                ?? ReceiverConfiguration.iconSizes[0]
+            let scale = ReceiverConfiguration.iconRenderScale(forWidthPresetMM: plan.iconWidthMM)
+            log(CWL("仪表图标档位：{1}（{2}×），CarPlay 渲染画布：{3}×{4}；输出端按仪表尺寸缩放",
                     [iconPreset.title, String(format: "%.2f", scale), String(plan.width), String(plan.height)]))
             log(CWL("CarPlay 物理宽度固定为 {1} mm，避免重复缩放", [String(CarPlayInfo.defaultWidthPhysicalMM)]))
         } else {
