@@ -66,7 +66,7 @@ struct ReceiverConfiguration {
     static let iconSizes: [(title: String, widthMM: Int)] = [
         (CWL("超小"), 320), (CWL("很小"), 290), (CWL("小"), 270),
         (CWL("默认"), 250), (CWL("中"), 220), (CWL("大"), 180), (CWL("超大"), 140),
-        (CWL("超超大"), 100), (CWL("超超超大"), 60)
+        ("超超大", 100), ("超超超大", 60)
     ]
 
     /// Increase the CarPlay source canvas while each vehicle adapter keeps its own
