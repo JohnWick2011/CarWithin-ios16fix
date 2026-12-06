@@ -60,9 +60,16 @@ struct CfmotoProfile: Equatable {
 
     /// Return the same PXC output profile with a different CarPlay source canvas.
     func rendering(width: Int, height: Int) -> CfmotoProfile {
-        CfmotoProfile(width: width, height: height, fps: fps, bitrate: bitrate, label: label,
-                      discoversEasyConn: discoversEasyConn, pxcVariant: pxcVariant,
-                      packageOverride: packageOverride, learnsInstrumentSize: learnsInstrumentSize)
+        let renderBitrate: Int
+        if learnsInstrumentSize {
+            let base = width * height > 640 * 854 ? 5_000_000 : 3_000_000
+            renderBitrate = fps >= 60 ? base * 3 / 2 : base
+        } else {
+            renderBitrate = bitrate
+        }
+        return CfmotoProfile(width: width, height: height, fps: fps, bitrate: renderBitrate, label: label,
+                             discoversEasyConn: discoversEasyConn, pxcVariant: pxcVariant,
+                             packageOverride: packageOverride, learnsInstrumentSize: learnsInstrumentSize)
     }
 
     /// 极核 AE2 逻辑：只保证偶数，不按 16 对齐。
