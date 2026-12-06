@@ -73,7 +73,7 @@ final class CfmotoOutput {
     private static let learnedSizeDateKey = "wuyangLearnedSizeAt.v2"
 
     static func recordLearnedSize(_ size: PxcConnection.MediaSize) {
-        UserDefaults.standard.set("\\(size.width)x\\(size.height)", forKey: learnedSizeKey)
+        UserDefaults.standard.set("\(size.width)x\(size.height)", forKey: learnedSizeKey)
         UserDefaults.standard.set(Date(), forKey: learnedSizeDateKey)
     }
 
