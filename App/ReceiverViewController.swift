@@ -352,21 +352,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             let options = CfmotoProfile.wuyangSizeOptions
             let index = min(options.count - 1, max(0, wuyangSizeControl.selectedSegmentIndex))
             if let chosen = manual ?? options[index] {
-                return CfmotoProfile.honda(render: scaledHondaRenderSize(chosen))
+                return CfmotoProfile.honda(render: chosen)
             }
             let learned = CfmotoOutput.learnedSize() ?? InstrumentFrameSize(width: 480, height: 624)
-            return CfmotoProfile.honda(render: scaledHondaRenderSize(learned))
+            return CfmotoProfile.honda(render: learned)
         default: return nil
         }
     }
 
-    private func scaledHondaRenderSize(_ base: InstrumentFrameSize) -> InstrumentFrameSize {
-        let index = min(ReceiverConfiguration.iconSizes.count - 1, max(0, iconSizeControl.selectedSegmentIndex))
-        let preset = ReceiverConfiguration.iconSizes[index].widthMM
-        let scale = ReceiverConfiguration.iconRenderScale(forWidthPresetMM: preset)
-        let size = ReceiverConfiguration.scaledCarPlayRenderSize(width: base.width, height: base.height, scale: scale)
-        return InstrumentFrameSize(width: size.width, height: size.height)
-    }
     private func updateCfmotoStatus(_ message: String) {
         cfmotoStatus.text = message
         cfmotoCardStatus.text = message
@@ -1305,29 +1298,47 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return profile == .zeehoSEPlus ? selectedZeehoCanvas.size : profile.preferredSize
     }
 
+    private func selectedIconWidth(for screen: CarScreen?) -> Int {
+        let fallback = ReceiverConfiguration.iconSizes[max(0, min(ReceiverConfiguration.iconSizes.count - 1,
+            iconSizeControl.selectedSegmentIndex))].widthMM
+        return followsCarScreen ? screen?.iconWidthMM ?? fallback : fallback
+    }
+
+    /// Every instrument output renders a larger logical CarPlay canvas, then its
+    /// adapter scales/encodes into the instrument's own negotiated or fixed size.
+    private func makeDisplayPlan(width: Int, height: Int, fps: Int, codec: VideoCodec,
+                                 iconWidthMM: Int) -> DisplayPlan {
+        guard outputMode.usesInstrumentWiFi else {
+            return DisplayPlan(width: width, height: height, fps: fps, codec: codec, iconWidthMM: iconWidthMM)
+        }
+        let scale = ReceiverConfiguration.iconRenderScale(forWidthPresetMM: iconWidthMM)
+        let size = ReceiverConfiguration.scaledCarPlayRenderSize(width: width, height: height, scale: scale)
+        return DisplayPlan(width: size.width, height: size.height, fps: fps, codec: codec, iconWidthMM: iconWidthMM)
+    }
+
     private func planDisplay(for screen: CarScreen?) -> DisplayPlan {
         if outputMode.isZXMoto {
-            let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
-            return DisplayPlan(width: 800, height: 400, fps: 30, codec: .h264, iconWidthMM: icon)
+            let icon = selectedIconWidth(for: screen)
+            return makeDisplayPlan(width: 800, height: 400, fps: 30, codec: .h264, iconWidthMM: icon)
         }
         if let profile = outputMode.motorcycleProfile {
-            let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
-            return DisplayPlan(width: profile.width, height: profile.height, fps: 30, codec: .h264, iconWidthMM: icon)
+            let icon = selectedIconWidth(for: screen)
+            return makeDisplayPlan(width: profile.width, height: profile.height, fps: 30, codec: .h264, iconWidthMM: icon)
         }
         if let cfmoto = cfmotoProfile {
-            let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
+            let icon = selectedIconWidth(for: screen)
             // 按偶数对齐：H.264 4:2:0 不接受 515 这样的奇数高度。
-            return DisplayPlan(width: cfmoto.encodeWidth, height: cfmoto.encodeHeight,
+            return makeDisplayPlan(width: cfmoto.encodeWidth, height: cfmoto.encodeHeight,
                                fps: cfmoto.sourceFPS, codec: .h264, iconWidthMM: icon)
         }
         if let profile = outputMode.zeehoProfile {
-            let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
+            let icon = selectedIconWidth(for: screen)
             let size = zeehoSourceSize(for: profile)
-            return DisplayPlan(width: size.width, height: size.height, fps: selectedZeehoFrameRate.sourceFPS,
+            return makeDisplayPlan(width: size.width, height: size.height, fps: selectedZeehoFrameRate.sourceFPS,
                                codec: .h264, iconWidthMM: icon)
         }
         if let mode = outputMode.ninebotMode {
-            let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
+            let icon = selectedIconWidth(for: screen)
             let dimensions: (Int, Int)
             switch mode {
             case .fiveInch: dimensions = (NinebotOutput.width, NinebotOutput.height)
@@ -1335,12 +1346,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             case .fourThreeInch: dimensions = (NinebotOutput.fourThreeFormat.width * 2, NinebotOutput.fourThreeFormat.height * 2)
             }
             // CarPlay advertises at least 30 FPS. NinebotOutput limits the instrument independently.
-            return DisplayPlan(width: dimensions.0, height: dimensions.1, fps: 30, codec: .h264, iconWidthMM: icon)
+            return makeDisplayPlan(width: dimensions.0, height: dimensions.1, fps: 30, codec: .h264, iconWidthMM: icon)
         }
         if outputMode == .tailing {
             // CarPlay requires at least 320 per side; render 2× the instrument then downsample.
-            let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
-            return DisplayPlan(width: 960, height: 544, fps: 30, codec: .h264, iconWidthMM: icon)
+            let icon = selectedIconWidth(for: screen)
+            return makeDisplayPlan(width: 960, height: 544, fps: 30, codec: .h264, iconWidthMM: icon)
         }
         let cap = selectedResolution()
         let portrait = UIDevice.current.userInterfaceIdiom == .pad && orientationControl.selectedSegmentIndex == 1
@@ -1379,8 +1390,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         if outputMode != .browser { codec = .h264 }
         let defaultIconWidth = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
-        let iconWidth = followsCarScreen ? screen?.iconWidthMM ?? defaultIconWidth : defaultIconWidth
-        return DisplayPlan(width: width, height: height, fps: fps, codec: codec, iconWidthMM: iconWidth)
+        let iconWidth = selectedIconWidth(for: screen)
+        return makeDisplayPlan(width: width, height: height, fps: fps, codec: codec, iconWidthMM: iconWidth)
     }
     private func refreshScreenMenu() { reloadVisibleSettings() }
     private var selectedAspectRatio: ReceiverConfiguration.AspectRatio? {
@@ -1632,7 +1643,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         config.maxFPS = plan.fps; config.videoCodec = plan.codec
         let iconIndex = min(ReceiverConfiguration.iconSizes.count - 1, max(0, iconSizeControl.selectedSegmentIndex))
         let iconPreset = ReceiverConfiguration.iconSizes[iconIndex]
-        config.widthPhysicalMM = outputMode == .honda ? CarPlayInfo.defaultWidthPhysicalMM : plan.iconWidthMM
+        config.widthPhysicalMM = outputMode.usesInstrumentWiFi ? CarPlayInfo.defaultWidthPhysicalMM : plan.iconWidthMM
         if outputMode == .honda {
             let scale = ReceiverConfiguration.iconRenderScale(forWidthPresetMM: iconPreset.widthMM)
             log(CWL("本田图标档位：{1}（{2}×），CarPlay 渲染分辨率：{3}×{4}；仪表输出按 PXC 协商尺寸",
@@ -1674,7 +1685,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         if let profile = cfmotoProfile {
             config.cfmotoAddress = (cfmotoAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            config.cfmotoProfile = profile
+            config.cfmotoProfile = profile.rendering(width: plan.width, height: plan.height)
         }
         if let mode = outputMode.ninebotMode {
             config.ninebotAddress = (activeNinebotAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
