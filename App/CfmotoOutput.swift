@@ -22,6 +22,8 @@ struct CfmotoProfile: Equatable {
     var pxcVariant: PxcConnection.Variant = .standard
     /// 覆盖探测/身份回包里的 packageName（部分亿连车机只认特定包名）。
     var packageOverride: String? = nil
+    /// Only Honda uses the learned PXC size to choose its next CarPlay source canvas.
+    var learnsInstrumentSize = false
 
     static let fiveInch = CfmotoProfile(width: 800, height: 386, fps: 25, bitrate: 2_500_000, label: "春风 5 寸")
     static let sixInch = CfmotoProfile(width: 1024, height: 515, fps: 30, bitrate: 4_500_000, label: "春风 6.2 寸")
@@ -48,7 +50,7 @@ struct CfmotoProfile: Equatable {
         let base = render.width * render.height > 640 * 854 ? 5_000_000 : 3_000_000
         let bitrate = fps >= 60 ? base * 3 / 2 : base
         return CfmotoProfile(width: render.width, height: render.height, fps: fps,
-                             bitrate: bitrate, label: "本田")
+                             bitrate: bitrate, label: "本田", learnsInstrumentSize: true)
     }
 
     var encodeWidth: Int { width - width % 2 }
@@ -210,7 +212,7 @@ final class CfmotoOutput {
                         try conn.start()
                         guard active else { break }
                         let size = conn.mediaSize
-                        CfmotoOutput.recordLearnedSize(size)
+                        if profile.learnsInstrumentSize { CfmotoOutput.recordLearnedSize(size) }
                         queue.sync {
                             encodeWidth = size.width
                             encodeHeight = size.height
