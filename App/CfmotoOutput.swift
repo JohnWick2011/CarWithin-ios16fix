@@ -58,6 +58,13 @@ struct CfmotoProfile: Equatable {
     var sourceFPS: Int { max(30, fps) }
     var title: String { "\(width)×\(height)" }
 
+    /// Return the same PXC output profile with a different CarPlay source canvas.
+    func rendering(width: Int, height: Int) -> CfmotoProfile {
+        CfmotoProfile(width: width, height: height, fps: fps, bitrate: bitrate, label: label,
+                      discoversEasyConn: discoversEasyConn, pxcVariant: pxcVariant,
+                      packageOverride: packageOverride, learnsInstrumentSize: learnsInstrumentSize)
+    }
+
     /// 极核 AE2 逻辑：只保证偶数，不按 16 对齐。
     /// 800×386 → 800×386，1024×515 → 1024×516。
     var pxcWidth: Int { width & ~1 }
