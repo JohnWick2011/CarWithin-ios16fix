@@ -26,6 +26,31 @@ struct CfmotoProfile: Equatable {
     static let fiveInch = CfmotoProfile(width: 800, height: 386, fps: 25, bitrate: 2_500_000, label: "春风 5 寸")
     static let sixInch = CfmotoProfile(width: 1024, height: 515, fps: 30, bitrate: 4_500_000, label: "春风 6.2 寸")
 
+    /// 五羊本田可选 CarPlay 源画布；nil 表示自动学习仪表协商尺寸。
+    static let wuyangSizeOptions: [InstrumentFrameSize?] = [
+        nil,
+        InstrumentFrameSize(width: 480, height: 624),
+        InstrumentFrameSize(width: 480, height: 320),
+        InstrumentFrameSize(width: 800, height: 480),
+        InstrumentFrameSize(width: 1024, height: 600),
+        InstrumentFrameSize(width: 640, height: 854),
+        InstrumentFrameSize(width: 800, height: 1066)
+    ]
+    static let wuyangSizeTitles = [
+        "自动（跟随车机）", "480×624 竖屏", "480×320 横屏",
+        "800×480 横屏", "1024×600 横屏", "640×854 竖屏 · 图标小",
+        "800×1066 竖屏 · 图标最小"
+    ]
+
+    /// CarPlay renders this canvas; CfmotoOutput independently downsamples to PXC's
+    /// negotiated instrument dimensions.
+    static func honda(render: InstrumentFrameSize, fps: Int = 30) -> CfmotoProfile {
+        let base = render.width * render.height > 640 * 854 ? 5_000_000 : 3_000_000
+        let bitrate = fps >= 60 ? base * 3 / 2 : base
+        return CfmotoProfile(width: render.width, height: render.height, fps: fps,
+                             bitrate: bitrate, label: "本田")
+    }
+
     var encodeWidth: Int { width - width % 2 }
     var encodeHeight: Int { height % 2 == 0 ? height : height + 1 }
     var sourceFPS: Int { max(30, fps) }
@@ -44,6 +69,27 @@ struct CfmotoProfile: Equatable {
 /// 再按仪表逐帧请求（PXC 协议，10920/10921/10922）送过去。
 /// 握手、身份、SN 校验、媒体配置全部由 PxcConnection 负责。
 final class CfmotoOutput {
+    private static let learnedSizeKey = "wuyangLearnedSize.v2"
+    private static let learnedSizeDateKey = "wuyangLearnedSizeAt.v2"
+
+    static func recordLearnedSize(_ size: PxcConnection.MediaSize) {
+        UserDefaults.standard.set("\\(size.width)x\\(size.height)", forKey: learnedSizeKey)
+        UserDefaults.standard.set(Date(), forKey: learnedSizeDateKey)
+    }
+
+    static func learnedSize() -> InstrumentFrameSize? {
+        guard let raw = UserDefaults.standard.string(forKey: learnedSizeKey) else { return nil }
+        let parts = raw.lowercased().split(separator: "x")
+        guard parts.count == 2, let width = Int(parts[0]), let height = Int(parts[1]),
+              (64...4096).contains(width), (64...4096).contains(height) else { return nil }
+        return InstrumentFrameSize(width: width, height: height)
+    }
+
+    static func clearLearnedSizes() {
+        UserDefaults.standard.removeObject(forKey: learnedSizeKey)
+        UserDefaults.standard.removeObject(forKey: learnedSizeDateKey)
+    }
+
     private let queue: DispatchQueue
     private var session: Session?
 
@@ -164,6 +210,7 @@ final class CfmotoOutput {
                         try conn.start()
                         guard active else { break }
                         let size = conn.mediaSize
+                        CfmotoOutput.recordLearnedSize(size)
                         queue.sync {
                             encodeWidth = size.width
                             encodeHeight = size.height
