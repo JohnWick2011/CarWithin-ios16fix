@@ -65,7 +65,8 @@ struct ReceiverConfiguration {
     /// CarPlay icon presets. Instrument output modes map these values to a logical render scale.
     static let iconSizes: [(title: String, widthMM: Int)] = [
         (CWL("超小"), 320), (CWL("很小"), 290), (CWL("小"), 270),
-        (CWL("默认"), 250), (CWL("中"), 220), (CWL("大"), 180), (CWL("超大"), 140)
+        (CWL("默认"), 250), (CWL("中"), 220), (CWL("大"), 180), (CWL("超大"), 140),
+        (CWL("超超大"), 100), (CWL("超超超大"), 60)
     ]
 
     /// Increase the CarPlay source canvas while each vehicle adapter keeps its own
@@ -78,7 +79,8 @@ struct ReceiverConfiguration {
         case 240..<260: return 1.35
         case 200..<240: return 1.2
         case 160..<200: return 1.1
-        default: return 1.0
+        case 100..<140: return 1.25
+        default: return 1.5
         }
     }
 
