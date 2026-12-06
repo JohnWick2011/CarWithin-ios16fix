@@ -180,9 +180,9 @@ final class NativeReceiver {
                 output.start(localAddress: configuration.address, targetAddress: target, phone: phone, profile: profile,
                              onState: { [weak self] in self?.onCfmotoState?($0) },
                              onLog: { [weak self] in self?.log($0) },
-                             requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "春风解码恢复") },
+                             requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "PXC 仪表解码恢复") },
                              onGiveUp: { [weak self] in
-                                 self?.queue.async { [weak self] in self?.fail("春风仪表持续连接失败超过 3 分钟，已停止 CarPlay") }
+                                 self?.queue.async { [weak self] in self?.fail("PXC 仪表持续连接失败超过 3 分钟，已停止 CarPlay") }
                              })
             }
             if let profile = configuration.motorcycleProfile {
