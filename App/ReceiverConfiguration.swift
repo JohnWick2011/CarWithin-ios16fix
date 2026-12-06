@@ -80,8 +80,11 @@ struct ReceiverConfiguration {
         case 200..<240: return 1.2
         case 160..<200: return 1.1
         case 140..<160: return 1.5
-        case 100..<140: return 1.75
-        case ..<100: return 2.0
+        // These two extended presets must produce progressively larger icons.
+        // A smaller source-canvas scale makes CarPlay render larger UI elements
+        // after the adapter scales the frame to the fixed instrument dimensions.
+        case 100..<140: return 1.35
+        case ..<100: return 1.2
         default: return 1.5
         }
     }
