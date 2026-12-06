@@ -62,15 +62,14 @@ struct ReceiverConfiguration {
     var oemIconPNG: Data?
     var oemIconLabel = "CarWithin"
 
-    /// CarPlay icon presets. Honda maps these values to a logical render scale;
-    /// other output modes continue to declare the selected physical screen width.
+    /// CarPlay icon presets. Instrument output modes map these values to a logical render scale.
     static let iconSizes: [(title: String, widthMM: Int)] = [
         (CWL("超小"), 320), (CWL("很小"), 290), (CWL("小"), 270),
         (CWL("默认"), 250), (CWL("中"), 220), (CWL("大"), 180), (CWL("超大"), 140)
     ]
 
-    /// Honda/PXC: increase the CarPlay source canvas while the PXC encoder keeps
-    /// the instrument's negotiated output dimensions unchanged.
+    /// Increase the CarPlay source canvas while each vehicle adapter keeps its own
+    /// negotiated or fixed instrument output dimensions unchanged.
     static func iconRenderScale(forWidthPresetMM preset: Int) -> Double {
         switch preset {
         case 300...: return 2.0
@@ -83,9 +82,11 @@ struct ReceiverConfiguration {
         }
     }
 
-    /// H.264 4:2:0 requires even dimensions. Bound the Honda source canvas to 1080p.
+    /// H.264 4:2:0 requires even dimensions. Keep the source canvas within 1080p pixel area
+    /// and a 1920-pixel long edge, including for portrait instrument layouts.
     static func scaledCarPlayRenderSize(width: Int, height: Int, scale: Double) -> (width: Int, height: Int) {
-        let maximumScale = min(1920.0 / Double(max(width, 1)), 1080.0 / Double(max(height, 1)))
+        let safeWidth = Double(max(width, 1)), safeHeight = Double(max(height, 1))
+        let maximumScale = min(1920.0 / max(safeWidth, safeHeight), (1920.0 * 1080.0 / (safeWidth * safeHeight)).squareRoot())
         let boundedScale = min(max(1.0, scale), maximumScale)
         func even(_ value: Double) -> Int {
             max(320, Int(value.rounded()) / 2 * 2)
