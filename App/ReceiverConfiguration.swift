@@ -62,8 +62,47 @@ struct ReceiverConfiguration {
     var oemIconPNG: Data?
     var oemIconLabel = "CarWithin"
 
-    /// Choices for "CarPlay 图标大小", as declared screen widths (OpenXPlay offers the same four).
-    static let iconSizes: [(title: String, widthMM: Int)] = [(CWL("大"), 125), (CWL("默认"), 200), (CWL("较小"), 250), (CWL("最小"), 300)]
+    /// CarPlay icon presets. Honda maps these values to a logical render scale;
+    /// other output modes continue to declare the selected physical screen width.
+    static let iconSizes: [(title: String, widthMM: Int)] = [
+        (CWL("超小"), 320), (CWL("很小"), 290), (CWL("小"), 270),
+        (CWL("默认"), 250), (CWL("中"), 220), (CWL("大"), 180), (CWL("超大"), 140)
+    ]
+
+    /// Honda/PXC: increase the CarPlay source canvas while the PXC encoder keeps
+    /// the instrument's negotiated output dimensions unchanged.
+    static func iconRenderScale(forWidthPresetMM preset: Int) -> Double {
+        switch preset {
+        case 300...: return 2.0
+        case 280..<300: return 1.75
+        case 260..<280: return 1.5
+        case 240..<260: return 1.35
+        case 200..<240: return 1.2
+        case 160..<200: return 1.1
+        default: return 1.0
+        }
+    }
+
+    /// H.264 4:2:0 requires even dimensions. Bound the Honda source canvas to 1080p.
+    static func scaledCarPlayRenderSize(width: Int, height: Int, scale: Double) -> (width: Int, height: Int) {
+        let maximumScale = min(1920.0 / Double(max(width, 1)), 1080.0 / Double(max(height, 1)))
+        let boundedScale = min(max(1.0, scale), maximumScale)
+        func even(_ value: Double) -> Int {
+            max(320, Int(value.rounded()) / 2 * 2)
+        }
+        return (even(Double(width) * boundedScale), even(Double(height) * boundedScale))
+    }
+
+    /// Migrate the previous four physical-width presets without changing their visual meaning.
+    static func migrateLegacyIconSizeSettingIfNeeded(defaults: UserDefaults = .standard) {
+        let migrationKey = "carPlayIconSizeSemanticsV2"
+        guard !defaults.bool(forKey: migrationKey) else { return }
+        let legacyWidths: [Int: Int] = [125: 180, 200: 250, 250: 270, 300: 320]
+        if let stored = defaults.object(forKey: "widthPhysicalMM") as? Int {
+            defaults.set(legacyWidths[stored] ?? CarPlayInfo.defaultWidthPhysicalMM, forKey: "widthPhysicalMM")
+        }
+        defaults.set(true, forKey: migrationKey)
+    }
 
     /// CarPlay day/night appearance. Raw values are persisted.
     enum Appearance: Int, CaseIterable {
