@@ -1261,6 +1261,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     @objc private func displaySettingChanged(_ sender: UIControl) {
         guard !running else { return }
+        if sender === wuyangSizeControl { wuyangSizeField.text = "" }
         saveDisplaySettings()
         // A direct choice on the main display page should also replace the
         // current screen's saved override; otherwise that stale per-screen
@@ -2016,7 +2017,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     @objc private func toggleReceiver() {
         if running || waitingForNetwork { stop(); return }
-        if outputMode == .honda, !probingBeforeStart, !probeSkipped,
+        if probingBeforeStart { return }
+        if modeControl.selectedSegmentIndex == 1, identity != nil,
+           outputMode == .honda, !probeSkipped,
            CfmotoOutput.learnedSize() == nil,
            wuyangSizeControl.selectedSegmentIndex == 0,
            parseFrameSize(wuyangSizeField.text) == nil {
@@ -2026,12 +2029,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             probeDashboardSizeCore(onSuccess: { [weak self] width, height in
                 guard let self else { return }
                 self.probingBeforeStart = false
+                guard self.outputMode == .honda, self.modeControl.selectedSegmentIndex == 1 else { return }
                 CfmotoOutput.recordLearnedSize(PxcConnection.MediaSize(width: width, height: height, fps: 30))
                 self.reloadVisibleSettings()
                 self.toggleReceiver()
             }, onFailure: { [weak self] error in
                 guard let self else { return }
                 self.probingBeforeStart = false
+                guard self.outputMode == .honda, self.modeControl.selectedSegmentIndex == 1 else { return }
                 self.log(CWL("首次探测未成功（{1}），改用默认尺寸启动", [error.localizedDescription]))
                 self.toggleReceiver()
             })
