@@ -21,7 +21,7 @@ import Foundation
 enum BrowserReceiverPage {
     /// Sent with hello/format. An open page from an older app build reloads itself,
     /// because its in-page reconnect would otherwise keep running the old script.
-    static var version: String { "1.0.10-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
+    static var version: String { "1.0.11-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
     static var html: Data {
         if CarWithinLanguage.isEnglish,
            let url = Bundle.main.url(forResource: "Receiver.en", withExtension: "html"),
@@ -96,6 +96,7 @@ const useAnnexBWebCodecs=/iPhone|iPad|iPod/.test(navigator.userAgent)&&!forceAVC
 // ?mse=1 forces the compatibility decoder (troubleshooting).
 // Automatic mode remembers, for this browser session, that WebCodecs kept hitching here.
 let useWebCodecs=canWebCodecs&&!/[?&]mse=1/.test(location.search)&&preference('sessionStorage','carwithin.mse')!=='1';
+let nativeHLS=false,hlsStarting=false;
 // Performance modes (set on the iPhone): how long a frame may wait for the decoder before the page
 // skips to the next keyframe, and how far MSE may lag before it speeds up or jumps.
 const PERF={
@@ -343,6 +344,40 @@ else{for(let i=0;i<16;i++)viewerBytes[i]=Math.floor(Math.random()*256)}
 viewerBytes[6]=(viewerBytes[6]&15)|64;viewerBytes[8]=(viewerBytes[8]&63)|128;
 const viewerHex=Array.from(viewerBytes,b=>b.toString(16).padStart(2,'0')).join('');
 const viewerID=viewerHex.replace(/^(........)(....)(....)(....)(............)$/,'$1-$2-$3-$4-$5');
+async function startNativeHLS(reason){
+ if(nativeHLS)return true;
+ if(hlsStarting)return false;
+ const hlsType=video.canPlayType('application/vnd.apple.mpegurl')||video.canPlayType('application/x-mpegURL');
+ if(!isIOSBrowser||!hlsType)return false;
+ hlsStarting=true;nativeHLS=true;useWebCodecs=false;
+ teardownWC();teardownMSE();view.hidden=true;video.hidden=false;
+ report('info',`Safari WebCodecs 解码失败，切换原生 HLS：${reason}`);
+ setStatus('正在切换 Safari 原生 HLS 播放…');
+ send({type:'ready',decoder:'hls',viewer:viewerID,audioClock:!!AudioContextClass});
+ sendDisplay();requestAudio();
+ try{
+  const response=await fetch('/hls/start',{cache:'no-store'});
+  if(!response.ok)throw new Error('HLS 服务 HTTP '+response.status);
+  const result=await response.json();
+  if(!result.url)throw new Error('HLS 地址缺失');
+  const playlist=new URL(result.url,location.href).href;
+  let ready=false;
+  for(let i=0;i<40;i++){
+   const check=await fetch(playlist,{cache:'no-store'});
+   if(check.ok){const body=await check.text();if(body.includes('#EXT-X-STREAM-INF')){ready=true;break}}
+   await new Promise(resolve=>setTimeout(resolve,500));
+  }
+  if(!ready)throw new Error('等待 HLS 关键帧超时');
+  video.src=playlist;video.load();
+  await video.play();
+  report('info','Safari 原生 HLS 播放列表已加载');
+  return true;
+ }catch(error){
+  report('error','Safari 原生 HLS 启动失败：'+error.message);
+  setStatus('Safari 原生 HLS 启动失败：'+error.message,'bad');
+  return false;
+ }finally{hlsStarting=false}
+}
 function connect(){
  setStatus('正在连接 CarWithin…');
  ws=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}/stream`);ws.binaryType='arraybuffer';
@@ -355,7 +390,7 @@ function connect(){
   if(useWebCodecs){ready();return}
   setStatus('已连接，正在启动播放器…');bootMSE(ready)
  };
- ws.onmessage=e=>{if(typeof e.data==='string')onText(JSON.parse(e.data));else{const u=new Uint8Array(e.data);if(u[0]===3){onAudioPacket(u);return}received++;useWebCodecs?onPacketWC(u):onBinaryMSE(u)}};
+ ws.onmessage=e=>{if(typeof e.data==='string')onText(JSON.parse(e.data));else{const u=new Uint8Array(e.data);if(u[0]===3){onAudioPacket(u);return}if(nativeHLS)return;received++;useWebCodecs?onPacketWC(u):onBinaryMSE(u)}};
  ws.onclose=e=>restart(`连接已断开（WebSocket ${e.code}${e.reason?'：'+e.reason:''}）`,false);ws.onerror=()=>{};
 }
 function onText(m){
@@ -375,6 +410,7 @@ function onText(m){
  if(m.type!=='format')return;
  if(!checkPageVersion(m.page))return
  fmt=m;
+ if(nativeHLS)return;
  if(m.decoder==='webcodecs')configureWC(m);else formatMSE(m);
 }
 function ping(){if(ws&&ws.readyState===1)send({type:'ping',t0:nowUs()})}
@@ -444,6 +480,7 @@ function startDecoder(){
   error(e){
    if(decoder!==activeDecoder)return;
    report('error','WebCodecs 解码错误：'+e.message);
+   if(isIOSBrowser){startNativeHLS(e.message);return}
    // iOS 16 WebKit may advertise AVC support but fail at runtime. Retry once
    // with software decoding, and ignore late errors from a decoder already replaced.
    if(useAnnexBWebCodecs&&wcConfig&&wcConfig.hardwareAcceleration!=='prefer-software'&&!wcSoftwareFallbackTried){
@@ -621,6 +658,7 @@ function afterUpdate(){
 video.addEventListener('loadeddata',firstFrame);
 video.addEventListener('playing',()=>{startPlayback.hidden=true;firstFrame();ensureAudioPlayback()});
 video.addEventListener('error',()=>{
+ if(nativeHLS){const e=video.error;report('error','Safari 原生 HLS 播放失败：'+(e&&e.message?e.message:(e?e.code:'未知错误')));setStatus('Safari 原生 HLS 播放失败，请检查 HLS 日志','bad');return}
  if(useWebCodecs||!media)return;
  const e=video.error,codec=fmt?fmt.name:'视频';
  report('error',`${codec} 解码失败（${e?e.code:'?'} ${e&&e.message?e.message:''}）`);
