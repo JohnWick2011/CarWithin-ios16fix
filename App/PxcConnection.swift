@@ -161,8 +161,12 @@ final class PxcConnection: @unchecked Sendable {
         case .ns125la: extensionFlag = requestedExtension == 0 ? nil : requestedExtension
         }
         let yilian = variant == .yilianTravel
-        let size = yilian ? MediaSize(width: width & ~15, height: height & ~15, fps: fps)
-            : MediaSize(width: width & ~1, height: height % 2 == 0 ? height : height + 1, fps: fps)
+        // NS150LA requests a 448×384 transport frame, but its CarPlay window
+        // and encoder should use the full 896×768 pixel dimensions.
+        let outputWidth = variant == .ns150la && width == 448 && height == 384 ? 896 : width
+        let outputHeight = variant == .ns150la && width == 448 && height == 384 ? 768 : height
+        let size = yilian ? MediaSize(width: outputWidth & ~15, height: outputHeight & ~15, fps: fps)
+            : MediaSize(width: outputWidth & ~1, height: outputHeight % 2 == 0 ? outputHeight : outputHeight + 1, fps: fps)
         let replyEncoder: UInt32
         switch variant {
         case .standard, .qj600RS, .ns150gx25: replyEncoder = encoder == 0 ? 2 : encoder
