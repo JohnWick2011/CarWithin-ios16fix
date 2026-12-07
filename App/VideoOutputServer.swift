@@ -48,6 +48,8 @@ final class VideoOutputServer {
         var touching = false
         /// WebCodecs viewers get raw AVCC/HVCC samples instead of fMP4 fragments.
         var webCodecs = false
+        /// Older iOS Safari decoders are more reliable with Annex-B access units and in-band SPS/PPS.
+        var webCodecsAnnexB = false
         var wantsAudio = false
         var usesAudioClock = false
         // Browser-side presentation telemetry; network delivery alone does not prove a frame rendered.
@@ -564,10 +566,13 @@ final class VideoOutputServer {
             client.presentedFrames = -1; client.presentedStillSince = nil; client.freezeLoggedAt = nil
             client.lastHeartbeatAt = Date(); client.heartbeats = 0; client.sentFrames = 0
             let webCodecs = object["decoder"] as? String == "webcodecs"
-            if webCodecs != client.webCodecs || !client.streamStarted {
-                onLog?(CWL("{1} 使用{2}解码", [String(describing: client.peer), String(describing: webCodecs ? CWL(" WebCodecs 低延迟") : CWL(" MSE 兼容"))]))
+            let annexB = webCodecs && object["annexB"] as? Bool == true
+            if webCodecs != client.webCodecs || annexB != client.webCodecsAnnexB || !client.streamStarted {
+                let mode = webCodecs ? (annexB ? CWL(" WebCodecs Annex-B 兼容") : CWL(" WebCodecs 低延迟")) : CWL(" MSE 兼容")
+                onLog?(CWL("{1} 使用{2}解码", [String(describing: client.peer), String(describing: mode)]))
             }
             client.webCodecs = webCodecs
+            client.webCodecsAnnexB = annexB
             client.usesAudioClock = browserAudio && object["audioClock"] as? Bool == true
             sendJSON(["type": "status", "text": CWL("已连接 CarWithin，正在等待关键帧")], to: client)
             replayGOP(to: client)
@@ -800,7 +805,7 @@ final class VideoOutputServer {
                     "width": width, "height": height, "fps": fps, "viewers": viewerCount,
                     "duration": Int(format.sampleDuration), "timescale": Int(format.timescale),
                     "page": BrowserReceiverPage.version, "decoder": client.webCodecs ? "webcodecs" : "mse"]
-                if client.webCodecs { message["description"] = decoderRecord.base64EncodedString() }
+                if client.webCodecs && !client.webCodecsAnnexB { message["description"] = decoderRecord.base64EncodedString() }
                 sendJSON(message, to: client)
                 if !client.webCodecs {
                     sendWebSocket(Data([BrowserPacket.initialization.rawValue]) + format.initializationSegment, opcode: 2, to: client)
@@ -811,7 +816,17 @@ final class VideoOutputServer {
             if client.webCodecs {
                 var packet = Data([keyframe ? BrowserPacket.keyframe.rawValue : BrowserPacket.delta.rawValue])
                 Self.appendTimestamp(frame.arrivalUs, to: &packet)
-                packet.append(sample)
+                if client.webCodecsAnnexB {
+                    // Annex-B mode carries parameter sets in-band on every IDR. This avoids
+                    // Safari 16.x's fragile AVCDecoderConfigurationRecord path.
+                    for parameterSet in parameters.ordered {
+                        packet.append(contentsOf: [0, 0, 0, 1])
+                        packet.append(parameterSet)
+                    }
+                    packet.append(annexB)
+                } else {
+                    packet.append(sample)
+                }
                 sendWebSocket(packet, opcode: 2, to: client)
                 return
             }
