@@ -384,7 +384,7 @@ function configureWC(m){
  if(m.name==='H.264')wcFallbacks.push({codec:m.codec,hardwareAcceleration:'no-preference'},{codec:m.codec,hardwareAcceleration:'prefer-software'});
  wcFallbackIndex=0;wcSampleFormat='avcc';
  teardownWC();const generation=wcGeneration;wcConfiguring=true;armFirstFrameTimer(m);setStatus(`正在解码 ${m.name}…`);
- VideoDecoder.isConfigSupported(config).then(r=>{
+ VideoDecoder.isConfigSupported(base).then(r=>{
   if(generation!==wcGeneration)return;
   if(!r.supported)throw new Error(`不支持 ${m.codec}`);
   report('info',`${navigator.userAgent.slice(0,140)}；WebCodecs ${m.codec} 支持=true`);
