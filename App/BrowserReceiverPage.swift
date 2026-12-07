@@ -21,7 +21,7 @@ import Foundation
 enum BrowserReceiverPage {
     /// Sent with hello/format. An open page from an older app build reloads itself,
     /// because its in-page reconnect would otherwise keep running the old script.
-    static var version: String { "1.0.13-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
+    static var version: String { "1.0.14-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
     static var html: Data {
         if CarWithinLanguage.isEnglish,
            let url = Bundle.main.url(forResource: "Receiver.en", withExtension: "html"),
@@ -370,6 +370,7 @@ async function startNativeHLS(reason){
  report('info',`切换 Safari 原生 HLS：${reason}`);
  setStatus('正在启动 Safari 原生 HLS（首次约需 3–6 秒）…');
  send({type:'ready',decoder:'hls',viewer:viewerID,audioClock:!!AudioContextClass});
+ report('info',`Safari 原生 HLS 编码：${helloCodec||'未知'}`);
  sendDisplay();requestAudio();
  try{
   const response=await fetch('/hls/start',{cache:'no-store'});
@@ -426,13 +427,13 @@ setInterval(()=>{
  const now=performance.now(),t=video.currentTime;
  if(Math.abs(t-hlsLastTime)>0.04){hlsLastTime=t;hlsStallSince=0;return}
  if(!hlsStallSince){hlsStallSince=now;return}
- // TARGETDURATION is 3 s; give the loader two targets before deciding it is stuck.
- if(now-hlsStallSince>6000){hlsStallSince=0;hitch('HLS 停滞');hlsReload('播放位置 6 秒未前进')}
+ // TARGETDURATION is 1 s; give the loader two targets before deciding it is stuck.
+ if(now-hlsStallSince>2000){hlsStallSince=0;hitch('HLS 停滞');hlsReload('播放位置 2 秒未前进')}
 },1000);
 video.addEventListener('error',()=>{
  if(!nativeHLS)return;
- const e=video.error;report('error','Safari 原生 HLS 播放失败：'+(e&&e.message?e.message:(e?e.code:'未知错误'))+'，正在重新加载');
- setStatus('Safari 原生 HLS 播放中断，正在重新加载…','bad');
+ const e=video.error;report('error','Safari 原生 HLS 播放失败：'+(e&&e.message?e.message:(e?e.code:'未知错误'))+'，编码 '+(helloCodec||'未知')+'，正在重新加载');
+ setStatus('Safari 原生 HLS 播放失败：'+(e&&e.message?e.message:'未知错误')+'。'+hlsCodecHint(),'bad');
  // Nothing ever loaded: on a self-signed HTTPS page Safari's media loader usually did not
  // accept the certificate the user allowed for the page itself. Offer the certificate setup.
  if(video.readyState<2&&hlsReloads.length>=2){fastLink.href='/https-setup';fastLink.hidden=false;setStatus('HLS 无法加载：请先安装 HTTPS 证书（右上角「配置 HTTPS」），或改用 HTTP 地址打开本页','bad')}
@@ -447,20 +448,29 @@ function hlsWatchdog(){
  hlsWatchStarted=performance.now();
  const timer=setInterval(()=>{
   if(!nativeHLS||!hlsURL){clearInterval(timer);return}
-  if(video.readyState>=2){clearInterval(timer);return}
-  if(performance.now()-hlsWatchStarted<8000)return;
+  const q=video.getVideoPlaybackQuality?video.getVideoPlaybackQuality():null;
+  const frames=q&&typeof q.totalVideoFrames==='number'?q.totalVideoFrames:-1;
+  if(frames>0){clearInterval(timer);return}
+  if(video.error)return; // the error listener reports and reloads
+  const t=performance.now()-hlsWatchStarted;
+  // iOS 16 Safari sometimes defers a reloaded stream until the page gets a gesture. A tap
+  // anywhere (or the button) starts it; without that the tab stays black until an app switch.
+  if(t>=4000&&video.paused&&!pageIsHidden())startPlayback.hidden=false;
+  if(t<8000)return;
   clearInterval(timer);
-  const e=video.error,rs=video.readyState,ns=video.networkState;
-  report('error',`Safari 原生 HLS 8 秒后仍无画面（就绪 ${rs}，网络 ${ns}，错误 ${e?e.code:'-'}，协议 ${location.protocol}）`);
-  setStatus(location.protocol==='https:'?'HLS 在 HTTPS 下没有出画面：请安装 HTTPS 证书，或用 HTTP 地址打开本页':'HLS 没有出画面，请查看 CarWithin 日志','bad');
-  if(location.protocol==='https:'){fastLink.href='/https-setup';fastLink.hidden=false}
+  report('error',`Safari 原生 HLS ${Math.round(t/1000)} 秒无画面（就绪 ${video.readyState}，网络 ${video.networkState}，帧 ${frames}，编码 ${helloCodec||'未知'}，协议 ${location.protocol}）`);
+  setStatus(hlsCodecHint(),'bad');
  },1000);
 }
 // Safari's media loader does not use the certificate exception Safari granted to a self-signed
 // HTTPS page, so native HLS stays black there. CarWithin serves the same page over plain HTTP;
 // moving there costs nothing for HLS (it needs no secure context). Probe the HTTP listener with
 // an image first, so a closed port cannot trap the viewer on an error page.
-let httpPort=0,localTLS=false,httpSwitchTried=false;
+let httpPort=0,localTLS=false,httpSwitchTried=false,helloCodec='';
+function hlsCodecHint(){
+ if(helloCodec.indexOf('H.265')>=0)return 'Safari 无法解码这段 H.265：请在 CarWithin 里改用 H.264 后重启 CarPlay';
+ return 'HLS 解码失败：请把手机上 /log?tail=100 的内容发给我';
+}
 function switchToHTTPForHLS(){
  if(location.protocol!=='https:'||!localTLS||!httpPort||httpSwitchTried||/[?&]stay=1(?:&|$)/.test(location.search))return false;
  if(preference('sessionStorage','carwithin.httpTried')==='1')return false;
@@ -508,6 +518,7 @@ function onText(m){
   if(PERF[m.perf]){perfMode=m.perf;P=PERF[m.perf]}
   showTouches=!!m.showTouches;audioOffered=!!m.audio;ensureAudioPlayback();
   httpPort=typeof m.httpPort==='number'?m.httpPort:0;localTLS=!!m.localTLS;
+  if(typeof m.codec==='string')helloCodec=m.codec;
   // The first native-HLS attempt can run before this message arrives.
   if(nativeHLS&&video.readyState<2&&switchToHTTPForHLS())return;
   // Plain HTTP cannot run WebCodecs; offer the HTTPS page when CarWithin serves one.
@@ -720,6 +731,11 @@ function bootMSE(then){
  }catch(e){restart('无法启动视频播放器：'+e.message)}
 }
 startPlayback.onclick=()=>{
+ if(nativeHLS){
+  video.play().catch(()=>{});
+  setTimeout(()=>{if(nativeHLS&&video.readyState<2){try{video.load()}catch(e){}video.play().catch(()=>{})}},800);
+  return
+ }
  if(!media||!video.paused)return;
  video.play().catch(e=>{
   if(!media||e.name==='AbortError')return;
@@ -943,6 +959,8 @@ function removeFinger(key){
 if(/iPhone|iPad|iPod/.test(navigator.userAgent)){
  touchLayer.addEventListener('touchstart',e=>{
   noteForegroundInteraction();
+  // A gesture is also the wake-up call a deferred reload needs (see the HLS watchdog).
+  if(nativeHLS&&(video.paused||video.readyState<2)){video.play().catch(()=>{})}
   for(const t of e.changedTouches)addFinger('t'+t.identifier,t.clientX,t.clientY);
   sendFingers();e.preventDefault();wake();
  },{passive:false});

@@ -123,7 +123,10 @@ enum FragmentedMP4 {
 /// working WebCodecs/MSE). Access stays scoped to the current session URL, and the server owns
 /// all mutations on its serial queue.
 final class CarPlayHLS {
-    private static let targetDuration = 3
+    /// 1 s: Safari starts a live stream three target durations behind its end, so a small target
+    /// duration is what keeps touch-to-picture latency down. A pending span longer than one
+    /// target duration is dropped (the segment cadence relies on the forced ~1 s keyframes).
+    private static let targetDuration = 1
     enum Event { case none, ready, keyframeNeeded }
     private struct Segment {
         let number: UInt64

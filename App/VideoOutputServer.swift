@@ -132,6 +132,9 @@ final class VideoOutputServer {
     /// True while the HLS playlist also feeds an AirPlay video receiver, which needs it for the
     /// whole session. Browser-only HLS is released as soon as the last Safari page is gone.
     private var airPlayHLS = false
+    /// When the last random-access picture arrived, so the HLS segment timers do not flood the
+    /// CarPlay event channel with forceKeyFrame while keyframes are already flowing.
+    private var hlsLastKeyframeAt: DispatchTime?
     #if DEBUG
     private var airPlayRequestDiagnostics = Set<String>()
     #endif
@@ -216,7 +219,7 @@ final class VideoOutputServer {
             let timer = DispatchSource.makeTimerSource(queue: queue)
             timer.schedule(deadline: .now() + 1, repeating: 1)
             timer.setEventHandler { [weak self] in
-                guard let self, self.hls != nil, self.airPlayHLS || self.hasNativeHLSViewer else { return }
+                guard let self, self.hls != nil, self.airPlayHLS || self.hasNativeHLSViewer, !self.hlsKeyframeRecent else { return }
                 self.onKeyframeRequest?(CWL("AirPlay 分段"))
             }
             timer.resume(); hlsKeyframeTimer = timer
@@ -575,7 +578,8 @@ final class VideoOutputServer {
         sendJSON(["type": "hello", "page": BrowserReceiverPage.version, "securePort": Int(securePort ?? 0),
                   "controls": CarPlayControl.allCases.map(\.rawValue),
                   "perf": performance.rawValue, "showTouches": showTouches, "audio": browserAudio,
-                  "httpPort": Int(httpPort), "localTLS": !(httpsRoot ?? Data()).isEmpty], to: client)
+                  "httpPort": Int(httpPort), "localTLS": !(httpsRoot ?? Data()).isEmpty,
+                  "codec": parameters.codec.displayName], to: client)
         report(CWL("{1} 已连接浏览器{2}（共 {3} 台）", [String(describing: client.peer), String(describing: client.secure ? "（HTTPS）" : ""), String(describing: viewerCount)]))
     }
 
@@ -735,6 +739,7 @@ final class VideoOutputServer {
                     self?.releaseBrowserHLSIfUnused()
                     return
                 }
+                guard !self.hlsKeyframeRecent else { return }
                 self.onKeyframeRequest?(CWL("Safari 原生 HLS 等待关键帧"))
             }
             timer.resume(); hlsKeyframeTimer = timer
@@ -743,6 +748,12 @@ final class VideoOutputServer {
         report(CWL("Safari 原生 HLS 已启动：{1}", [String(describing: hls.id.uuidString)]))
         onKeyframeRequest?(CWL("Safari 原生 HLS 启动"))
         return "/airplay/\(hls.id.uuidString)/master.m3u8"
+    }
+
+    /// True while the source is already delivering keyframes on its own.
+    private var hlsKeyframeRecent: Bool {
+        guard let last = hlsLastKeyframeAt else { return false }
+        return DispatchTime.now().uptimeNanoseconds - last.uptimeNanoseconds < 900_000_000
     }
 
     private var hasNativeHLSViewer: Bool {
@@ -789,6 +800,7 @@ final class VideoOutputServer {
             if codec.isRandomAccess(unit) { keyframe = true }
             picture.append(unit)
         }
+        if keyframe { hlsLastKeyframeAt = DispatchTime.now() }
         if changed, parameters.isComplete {
             let previous = format?.codecString
             do {
@@ -815,7 +827,7 @@ final class VideoOutputServer {
         if let hls, let format {
             let event = hls.append(sample: sample, keyframe: keyframe, format: format, arrivalUs: Self.nowUs())
             if event == .ready { onAirPlayReady?(hls.id) }
-            if event == .keyframeNeeded { onKeyframeRequest?(CWL("AirPlay 分段")) }
+            if event == .keyframeNeeded, !hlsKeyframeRecent { onKeyframeRequest?(CWL("AirPlay 分段")) }
             // The playlist is only one of the outputs. WebCodecs/MSE viewers and /video.h264
             // clients must keep receiving this access unit: returning here froze every other
             // viewer as soon as one Safari page started HLS (including a page that reloaded
@@ -1077,7 +1089,7 @@ final class VideoOutputServer {
         hlsKeyframeTimer?.cancel(); hlsKeyframeTimer = nil
         generation = UUID(); listener?.cancel(); listener = nil
         secureListener?.cancel(); secureListener = nil; securePort = nil
-        httpsRoot = nil; hls = nil; browserAudio = false; airPlayHLS = false; httpPort = 0
+        httpsRoot = nil; hls = nil; browserAudio = false; airPlayHLS = false; httpPort = 0; hlsLastKeyframeAt = nil
         #if DEBUG
         airPlayRequestDiagnostics.removeAll()
         #endif
