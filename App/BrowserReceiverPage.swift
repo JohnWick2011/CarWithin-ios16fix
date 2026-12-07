@@ -21,7 +21,7 @@ import Foundation
 enum BrowserReceiverPage {
     /// Sent with hello/format. An open page from an older app build reloads itself,
     /// because its in-page reconnect would otherwise keep running the old script.
-    static var version: String { "1.0.8-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
+    static var version: String { "1.0.9-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
     static var html: Data {
         if CarWithinLanguage.isEnglish,
            let url = Bundle.main.url(forResource: "Receiver.en", withExtension: "html"),
@@ -409,7 +409,7 @@ function b64(s){return Uint8Array.from(atob(s),c=>c.charCodeAt(0))}
 function configureWC(m){
  const config={codec:m.codec,hardwareAcceleration:useAnnexBWebCodecs?'no-preference':'prefer-hardware',optimizeForLatency:true};
  if(m.description)config.description=b64(m.description);
- teardownWC();const generation=wcGeneration;wcConfiguring=true;armFirstFrameTimer(m);setStatus(`正在解码 ${m.name}…`);
+ teardownWC();wcSoftwareFallbackTried=false;const generation=wcGeneration;wcConfiguring=true;armFirstFrameTimer(m);setStatus(`正在解码 ${m.name}…`);
  VideoDecoder.isConfigSupported(config).then(r=>{
   if(generation!==wcGeneration)return;
   if(!r.supported)throw new Error(`不支持 ${m.codec}`);
@@ -429,8 +429,9 @@ function configureWC(m){
 }
 function startDecoder(){
  ctx=ctx||view.getContext('2d',{alpha:false});
- decoder=new VideoDecoder({
+ const activeDecoder=new VideoDecoder({
   output(frame){
+   if(decoder!==activeDecoder){frame.close();return}
    submitted.shift();
    // Draw at once: the compositor shows the newest canvas content at each refresh. Waiting for
    // requestAnimationFrame added a frame of latency and Safari throttles it, dropping frames.
@@ -438,23 +439,34 @@ function startDecoder(){
    const t=performance.now();draw(frame);drawMs+=performance.now()-t;drawCount++;
   },
   error(e){
+   if(decoder!==activeDecoder)return;
    report('error','WebCodecs 解码错误：'+e.message);
-   // A few iOS WebKit builds advertise hardware H.264 support but fail at runtime.
-   // Retry once with software decoding before declaring the stream unplayable.
+   // iOS 16 WebKit may advertise AVC support but fail at runtime. Retry once
+   // with software decoding, and ignore late errors from a decoder already replaced.
    if(useAnnexBWebCodecs&&wcConfig&&wcConfig.hardwareAcceleration!=='prefer-software'&&!wcSoftwareFallbackTried){
     wcSoftwareFallbackTried=true;
+    const failedDecoder=activeDecoder,generation=wcGeneration;
     const fallback={...wcConfig,hardwareAcceleration:'prefer-software'};
+    report('info','Safari 硬件解码失败，正在切换软件解码');
     VideoDecoder.isConfigSupported(fallback).then(r=>{
+     if(generation!==wcGeneration||decoder!==failedDecoder)return;
      if(!r.supported)throw new Error('软件解码不可用');
      wcConfig=r.config||fallback;
-     try{if(decoder&&decoder.state!=='closed')decoder.close()}catch(_){}
+     try{if(failedDecoder.state!=='closed')failedDecoder.close()}catch(_){}
+     report('info','Safari 软件解码配置已启用，等待关键帧');
      startDecoder();askKey('Safari 软件解码重试');
-    }).catch(()=>recoverWC());
+    }).catch(error=>{
+     if(generation===wcGeneration&&decoder===failedDecoder){
+      report('error','Safari 软件解码不可用：'+error.message);
+      recoverWC();
+     }
+    });
     return;
    }
    recoverWC();
   }
  });
+ decoder=activeDecoder;
  decoder.configure(wcConfig);wcWaiting=true;submitted=[];
 }
 function draw(f){
