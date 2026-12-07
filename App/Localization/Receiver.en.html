@@ -355,7 +355,7 @@ function configureWC(m){
   if(generation!==wcGeneration)return;
   if(!r.supported)throw new Error(`Unsupported: ${m.codec}`);
   report('info',`${navigator.userAgent.slice(0,140)}；WebCodecs ${m.codec} supported=true`);
-  wcConfig=r.config||config;startDecoder();wcConfiguring=false;
+  wcConfig=r.config||base;startDecoder();wcConfiguring=false;
   // Start from the newest keyframe that arrived while configuring; older frames are stale.
   let start=-1;wcPending.forEach((u,i)=>{if(u[0]===1)start=i});
   const queued=start<0?[]:wcPending.slice(start);wcPending=[];queued.forEach(onPacketWC);
