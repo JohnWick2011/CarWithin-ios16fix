@@ -21,7 +21,7 @@ import Foundation
 enum BrowserReceiverPage {
     /// Sent with hello/format. An open page from an older app build reloads itself,
     /// because its in-page reconnect would otherwise keep running the old script.
-    static var version: String { "1.0.9-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
+    static var version: String { "1.0.10-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
     static var html: Data {
         if CarWithinLanguage.isEnglish,
            let url = Bundle.main.url(forResource: "Receiver.en", withExtension: "html"),
@@ -90,7 +90,9 @@ const canMSE=!!MS&&typeof MS.isTypeSupported==='function';
 const canWebCodecs=window.isSecureContext&&typeof VideoDecoder==='function'&&typeof VideoDecoder.isConfigSupported==='function'&&typeof EncodedVideoChunk==='function';
 // iOS 16.x WebKit can expose WebCodecs but fail while decoding AVC samples with an avcC
 // description. Use Annex-B with in-band SPS/PPS on iPhone/iPad; desktop keeps the AVCC path.
-const useAnnexBWebCodecs=/iPhone|iPad|iPod/.test(navigator.userAgent);
+// ?avcc=1 forces the canonical AVC length-prefixed + avcC description path on iOS.
+const forceAVCC=/[?&]avcc=1(?:&|$)/.test(location.search);
+const useAnnexBWebCodecs=/iPhone|iPad|iPod/.test(navigator.userAgent)&&!forceAVCC;
 // ?mse=1 forces the compatibility decoder (troubleshooting).
 // Automatic mode remembers, for this browser session, that WebCodecs kept hitching here.
 let useWebCodecs=canWebCodecs&&!/[?&]mse=1/.test(location.search)&&preference('sessionStorage','carwithin.mse')!=='1';
@@ -354,7 +356,7 @@ function connect(){
   setStatus('已连接，正在启动播放器…');bootMSE(ready)
  };
  ws.onmessage=e=>{if(typeof e.data==='string')onText(JSON.parse(e.data));else{const u=new Uint8Array(e.data);if(u[0]===3){onAudioPacket(u);return}received++;useWebCodecs?onPacketWC(u):onBinaryMSE(u)}};
- ws.onclose=()=>restart('连接已断开',false);ws.onerror=()=>{};
+ ws.onclose=e=>restart(`连接已断开（WebSocket ${e.code}${e.reason?'：'+e.reason:''}）`,false);ws.onerror=()=>{};
 }
 function onText(m){
  if(m.type==='hello'){
@@ -408,6 +410,7 @@ let submitted=[],wcGeneration=0,wcSoftwareFallbackTried=false;
 function b64(s){return Uint8Array.from(atob(s),c=>c.charCodeAt(0))}
 function configureWC(m){
  const config={codec:m.codec,hardwareAcceleration:useAnnexBWebCodecs?'no-preference':'prefer-hardware',optimizeForLatency:true};
+  if(isIOSBrowser)report('info',`Safari H.264 输入模式：${useAnnexBWebCodecs?'Annex-B（带内 SPS/PPS）':'AVC/AVCC（avcC description）'}；硬件策略=${config.hardwareAcceleration}`);
  if(m.description)config.description=b64(m.description);
  teardownWC();wcSoftwareFallbackTried=false;const generation=wcGeneration;wcConfiguring=true;armFirstFrameTimer(m);setStatus(`正在解码 ${m.name}…`);
  VideoDecoder.isConfigSupported(config).then(r=>{
