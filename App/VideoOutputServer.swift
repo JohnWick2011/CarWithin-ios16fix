@@ -303,7 +303,18 @@ final class VideoOutputServer {
             case .webSocket: self.handleWebSocketInput(client)
             case .raw: client.buffer.removeAll()
             }
-            if complete || error != nil { self.close(client, reason: nil); return }
+            if complete || error != nil {
+                let reason: String?
+                if client.mode == .webSocket {
+                    if let error {
+                        reason = CWL("{1} 浏览器 TCP 连接错误：{2}", [String(describing: client.peer), error.localizedDescription])
+                    } else {
+                        reason = CWL("{1} 浏览器 TCP 连接结束", [String(describing: client.peer)])
+                    }
+                } else { reason = nil }
+                self.close(client, reason: reason)
+                return
+            }
             if self.clients[client.id] != nil { self.receive(client) }
         }
     }
