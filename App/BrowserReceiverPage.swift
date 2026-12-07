@@ -21,7 +21,7 @@ import Foundation
 enum BrowserReceiverPage {
     /// Sent with hello/format. An open page from an older app build reloads itself,
     /// because its in-page reconnect would otherwise keep running the old script.
-    static var version: String { "1.0.5-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
+    static var version: String { "1.0.6-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
     static var html: Data {
         if CarWithinLanguage.isEnglish,
            let url = Bundle.main.url(forResource: "Receiver.en", withExtension: "html"),
@@ -724,8 +724,7 @@ function removeFinger(key){
  const f=fingers.get(key);if(!f)return;
  if(f.dot)f.dot.remove();fingers.delete(key);
 }
-// iOS Safari 16.x has inconsistent Pointer Events delivery for a full-screen
-// touch overlay. Use native Touch Events there; keep Pointer Events for desktop.
+// iOS Safari uses native Touch Events; desktop browsers retain Pointer Events.
 if(/iPhone|iPad|iPod/.test(navigator.userAgent)){
  touchLayer.addEventListener('touchstart',e=>{
   for(const t of e.changedTouches)addFinger('t'+t.identifier,t.clientX,t.clientY);
