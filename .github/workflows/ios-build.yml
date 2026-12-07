@@ -12,6 +12,7 @@ on:
       - fix/safari-webcodecs-baseline-test-20261207
       - fix/safari-stop-reload-loop-20261207
       - fix/safari-no-websocket-reconnect-loop-20261207
+      - fix/ios16-safari-foreground-detection-20261207
   workflow_dispatch:
 
 jobs:
