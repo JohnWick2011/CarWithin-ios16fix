@@ -700,7 +700,13 @@ final class VideoOutputServer {
             } catch { onLog?(CWL("浏览器视频格式生成失败：{1}", [String(describing: error.localizedDescription)])); format = nil; decoderRecord = nil }
             gop.removeAll(); gopBytes = 0
             if previous != nil {
-                for client in clients.values where client.streamStarted { close(client, reason: nil) }
+                // A changed SPS/PPS requires a new WebCodecs configuration, but must not
+                // tear down the browser's TCP/WebSocket connection. Re-arm the existing
+                // viewer and send the new format with the next IDR.
+                rearmWebSocketViewers(requestKeyframe: !keyframe, reason: CWL("视频参数集更新"))
+                for client in Array(clients.values) where client.mode == .raw && !client.waitingForIDR {
+                    close(client, reason: CWL("{1} 视频参数集更新，重新等待关键帧", [String(describing: client.peer)]))
+                }
             }
             if let format { onLog?(CWL("浏览器视频格式：{1}（{2}）", [String(describing: format.codecString), String(describing: parameters.summary)])) }
         }
@@ -720,11 +726,27 @@ final class VideoOutputServer {
         for client in Array(clients.values) { deliver(frame, to: client) }
     }
 
+    private func rearmWebSocketViewers(requestKeyframe: Bool, reason: String) {
+        var hasActiveViewer = false
+        for client in clients.values where client.mode == .webSocket && client.streamStarted {
+            client.waitingForIDR = true
+            client.streamStarted = false
+            client.skippingToIDR = false
+            client.sentFrames = 0
+            hasActiveViewer = true
+        }
+        if hasActiveViewer {
+            onLog?(CWL("浏览器保持连接，等待新关键帧：{1}", [reason]))
+            if requestKeyframe { onKeyframeRequest?(reason) }
+        }
+    }
+
     private func resetStream(codec: VideoCodec, reason: String) {
         parameters = VideoParameterSets(codec: codec)
         format = nil; decoderRecord = nil; gop.removeAll(); gopBytes = 0
-        for client in clients.values where client.streamStarted || (client.mode == .raw && !client.waitingForIDR) {
-            close(client, reason: nil)
+        rearmWebSocketViewers(requestKeyframe: true, reason: reason)
+        for client in Array(clients.values) where client.mode == .raw && !client.waitingForIDR {
+            close(client, reason: CWL("{1} {2}", [String(describing: client.peer), reason]))
         }
         onLog?(reason)
     }
