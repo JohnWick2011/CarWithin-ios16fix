@@ -380,7 +380,13 @@ function tryMSE(m,reason){
 }
 function armFirstFrameTimer(m){
  clearTimeout(firstFrameTimer);
- firstFrameTimer=setTimeout(()=>{if(!shown){if(tryMSE(m,'低延迟首帧超时'))return;const hint=m.name==='H.265'?'，此浏览器可能不支持硬件 H.265，请改用 H.264':'';report('error',`首帧超时（${useWebCodecs?'WebCodecs':'MSE'}）`);restart('长时间没有画面'+hint,false)}},m.name==='H.265'?5000:8000);
+ firstFrameTimer=setTimeout(()=>{
+  if(shown)return;
+  if(tryMSE(m,'低延迟首帧超时'))return;
+  const hint=m.name==='H.265'?'，此浏览器可能不支持硬件 H.265，请改用 H.264':'';
+  const message=`首帧超时（${useWebCodecs?'WebCodecs':'MSE'}）${hint}；已保持连接，不再自动重连`;
+  report('error',message);setStatus(message,'bad');askKey('首帧超时后再次请求关键帧');
+ },m.name==='H.265'?5000:8000);
 }
 
 // ---------- WebCodecs ----------
@@ -661,15 +667,12 @@ setInterval(()=>{
  if(now-freezeSince<2500||freezeStage>1)return;
  freezeStage=2;freezeTimes=freezeTimes.filter(t=>now-t<120000);freezeTimes.push(now);
  report('error',`画面仍未恢复（${((now-presentedAt)/1000).toFixed(1)}s，2 分钟内第 ${freezeTimes.length} 次）→ 自动重建播放器`);
- if(freezeTimes.length>=3){
-  report('error','自动恢复 3 次仍未恢复，已停止自动重建，避免页面反复刷新和连接风暴；请检查解码器或手动刷新页面');
-  setStatus('视频解码持续失败，已停止自动重建；请手动刷新页面或重启 CarPlay','bad');
-  freezeStage=3;return
- }
- // Rebuild the active decoder/connection in place. Never reload the whole page here:
- // a persistent Safari decoder failure otherwise creates a page-reload/reconnect loop.
- if(!useWebCodecs&&canWebCodecs){useWebCodecs=true;preference('sessionStorage','carwithin.mse','0');report('info','改用 WebCodecs 重建播放器')}
- restart('画面冻结，自动重建播放器');
+ // Keep the WebSocket alive. Restarting the receiver connection on a decoder stall
+ // can look like a page refresh and creates a reconnect storm on Safari 16.x.
+ // Recover only the decoder and request an IDR; never tear down the page connection here.
+ softRecover('持续冻结，保持连接并恢复解码器');
+ freezeStage=3;
+ setStatus('视频暂时冻结，正在保持连接并等待关键帧','bad');
 },500);
 // Heartbeat: the iPhone log then knows whether packets reached this page and whether pictures moved.
 setInterval(()=>{
