@@ -21,7 +21,7 @@ import Foundation
 enum BrowserReceiverPage {
     /// Sent with hello/format. An open page from an older app build reloads itself,
     /// because its in-page reconnect would otherwise keep running the old script.
-    static var version: String { "1.0.12-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
+    static var version: String { "1.0.13-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
     static var html: Data {
         if CarWithinLanguage.isEnglish,
            let url = Bundle.main.url(forResource: "Receiver.en", withExtension: "html"),
@@ -341,11 +341,11 @@ function restart(reason,notify=true){
  retryTimer=setTimeout(()=>{retryTimer=0;boot()},delay);
 }
 function boot(){
+ window.carWithinPlayerBooted=true;
  // No WebCodecs and no MediaSource (iOS 16.0–16.3), or a decoder that already failed in this
  // tab: skip the low-latency attempt and connect straight into Safari's native HLS player.
  if(nativeHLS||wantsNativeHLS()){useWebCodecs=false;video.hidden=false;view.hidden=true;connect();return}
  video.hidden=useWebCodecs;view.hidden=!useWebCodecs;
- window.carWithinPlayerBooted=true;
  if(typeof WebSocket!=='function'){setStatus('此浏览器缺少 WebSocket。请更新车机浏览器或 Android System WebView。','bad');return}
  if(!useWebCodecs&&!canMSE){setStatus('此浏览器不支持 MediaSource；iOS 16.5 等旧版 Safari 请直接使用 HTTPS 默认模式（不要加 ?mse=1）。','bad');return}
  connect();
@@ -361,11 +361,14 @@ async function startNativeHLS(reason){
  if(nativeHLS)return true;
  if(hlsStarting)return false;
  if(!canNativeHLS)return false;
+ if(switchToHTTPForHLS()){setStatus('正在切换到 HTTP 接收页（原生 HLS 不需要 HTTPS）…');return false}
  hlsStarting=true;nativeHLS=true;useWebCodecs=false;
+ // Heartbeats, screen report and audio only run once the page counts as ready.
+ receiverReady=true;
  rememberNativeHLS();
  teardownWC();teardownMSE();view.hidden=true;video.hidden=false;
  report('info',`切换 Safari 原生 HLS：${reason}`);
- setStatus('正在切换 Safari 原生 HLS 播放…');
+ setStatus('正在启动 Safari 原生 HLS（首次约需 3–6 秒）…');
  send({type:'ready',decoder:'hls',viewer:viewerID,audioClock:!!AudioContextClass});
  sendDisplay();requestAudio();
  try{
@@ -385,6 +388,7 @@ async function startNativeHLS(reason){
   video.src=playlist;video.load();
   try{await video.play()}catch(e){if(e.name!=='AbortError')throw e}
   report('info','Safari 原生 HLS 播放列表已加载');
+  hlsWatchdog();
   return true;
  }catch(error){
   report('error','Safari 原生 HLS 启动失败：'+error.message);
@@ -435,6 +439,43 @@ video.addEventListener('error',()=>{
  hlsReload('播放器错误');
 });
 video.addEventListener('ended',()=>{if(nativeHLS)hlsReload('直播被当作点播结束')});
+// The native player gives no error while it is still waiting for the first segment (for example
+// when its loader did not accept the page's certificate). Report what it is doing after a while,
+// so the iPhone log shows a stuck loader instead of an unexplained black screen.
+let hlsWatchStarted=0;
+function hlsWatchdog(){
+ hlsWatchStarted=performance.now();
+ const timer=setInterval(()=>{
+  if(!nativeHLS||!hlsURL){clearInterval(timer);return}
+  if(video.readyState>=2){clearInterval(timer);return}
+  if(performance.now()-hlsWatchStarted<8000)return;
+  clearInterval(timer);
+  const e=video.error,rs=video.readyState,ns=video.networkState;
+  report('error',`Safari 原生 HLS 8 秒后仍无画面（就绪 ${rs}，网络 ${ns}，错误 ${e?e.code:'-'}，协议 ${location.protocol}）`);
+  setStatus(location.protocol==='https:'?'HLS 在 HTTPS 下没有出画面：请安装 HTTPS 证书，或用 HTTP 地址打开本页':'HLS 没有出画面，请查看 CarWithin 日志','bad');
+  if(location.protocol==='https:'){fastLink.href='/https-setup';fastLink.hidden=false}
+ },1000);
+}
+// Safari's media loader does not use the certificate exception Safari granted to a self-signed
+// HTTPS page, so native HLS stays black there. CarWithin serves the same page over plain HTTP;
+// moving there costs nothing for HLS (it needs no secure context). Probe the HTTP listener with
+// an image first, so a closed port cannot trap the viewer on an error page.
+let httpPort=0,localTLS=false,httpSwitchTried=false;
+function switchToHTTPForHLS(){
+ if(location.protocol!=='https:'||!localTLS||!httpPort||httpSwitchTried||/[?&]stay=1(?:&|$)/.test(location.search))return false;
+ if(preference('sessionStorage','carwithin.httpTried')==='1')return false;
+ httpSwitchTried=true;
+ const url=`http://${location.hostname}:${httpPort}/${location.search}`;
+ setStatus('正在检测 HTTP 接收页…');
+ const img=new Image();let done=false;
+ // httpSwitchTried stays true: the HTTP listener is unreachable, so keep using this page.
+ const stay=()=>{if(done)return;done=true;setStatus('正在启动 Safari 原生 HLS（首次约需 3–6 秒）…'); startNativeHLS('HTTPS 保留')};
+ img.onload=()=>{if(done)return;done=true;preference('sessionStorage','carwithin.httpTried','1');report('info','切换到 HTTP 接收页以使用原生 HLS');location.replace(url)};
+ img.onerror=stay;
+ setTimeout(stay,3000);
+ img.src=`http://${location.hostname}:${httpPort}/pixel.png?t=${Date.now()}`;
+ return true;
+}
 video.addEventListener('playing',()=>{if(nativeHLS){hold.hidden=true;firstFrame();hlsStallSince=0}});
 function connect(){
  setStatus('正在连接 CarWithin…');
@@ -466,6 +507,9 @@ function onText(m){
   if(!checkPageVersion(m.page))return
   if(PERF[m.perf]){perfMode=m.perf;P=PERF[m.perf]}
   showTouches=!!m.showTouches;audioOffered=!!m.audio;ensureAudioPlayback();
+  httpPort=typeof m.httpPort==='number'?m.httpPort:0;localTLS=!!m.localTLS;
+  // The first native-HLS attempt can run before this message arrives.
+  if(nativeHLS&&video.readyState<2&&switchToHTTPForHLS())return;
   // Plain HTTP cannot run WebCodecs; offer the HTTPS page when CarWithin serves one.
   if(!canWebCodecs&&location.protocol==='http:'&&m.securePort>0){fastLink.href='/https-setup';fastLink.hidden=false}
   return}

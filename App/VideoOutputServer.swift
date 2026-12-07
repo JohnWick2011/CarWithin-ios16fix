@@ -82,6 +82,10 @@ final class VideoOutputServer {
     private var listener: NWListener?
     private var secureListener: NWListener?
     private var securePort: UInt16?
+    /// Plain-HTTP port of the same server, told to pages so a self-signed HTTPS page can
+    /// move to HTTP before using Safari's native HLS player (which does not share the
+    /// certificate exception Safari accepted for the page itself).
+    private var httpPort: UInt16 = 0
     private var httpsRoot: Data?
     private var clients: [UUID: Client] = [:]
     private var nextBrowserOrder: UInt64 = 0
@@ -203,6 +207,7 @@ final class VideoOutputServer {
                               browserAudio: Bool, airPlayStreamID: UUID?, airPlayAddress: String?) {
         stopOnQueue()
         self.browserAudio = browserAudio
+        httpPort = port
         if let airPlayStreamID, let airPlayAddress {
             hls = CarPlayHLS(id: airPlayStreamID)
             airPlayHLS = true
@@ -357,6 +362,14 @@ final class VideoOutputServer {
             let playlist = startBrowserHLSOnQueue()
             let body = (try? JSONSerialization.data(withJSONObject: ["url": playlist])) ?? Data("{}".utf8)
             sendHTTP(status: "200 OK", contentType: "application/json; charset=utf-8", body: body, to: client.connection) { [weak self, weak client] in
+                guard let self, let client else { return }; self.close(client, reason: nil)
+            }
+            return
+        }
+        // Mixed-content-safe reachability probe for the plain-HTTP listener (see hello.httpPort).
+        if path == "/pixel.png" {
+            let pixel = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==") ?? Data()
+            sendHTTP(status: "200 OK", contentType: "image/png", body: pixel, to: client.connection) { [weak self, weak client] in
                 guard let self, let client else { return }; self.close(client, reason: nil)
             }
             return
@@ -561,7 +574,8 @@ final class VideoOutputServer {
         // Tells an HTTP page where the low-latency HTTPS page is, and lets an outdated page reload.
         sendJSON(["type": "hello", "page": BrowserReceiverPage.version, "securePort": Int(securePort ?? 0),
                   "controls": CarPlayControl.allCases.map(\.rawValue),
-                  "perf": performance.rawValue, "showTouches": showTouches, "audio": browserAudio], to: client)
+                  "perf": performance.rawValue, "showTouches": showTouches, "audio": browserAudio,
+                  "httpPort": Int(httpPort), "localTLS": !(httpsRoot ?? Data()).isEmpty], to: client)
         report(CWL("{1} 已连接浏览器{2}（共 {3} 台）", [String(describing: client.peer), String(describing: client.secure ? "（HTTPS）" : ""), String(describing: viewerCount)]))
     }
 
@@ -1063,7 +1077,7 @@ final class VideoOutputServer {
         hlsKeyframeTimer?.cancel(); hlsKeyframeTimer = nil
         generation = UUID(); listener?.cancel(); listener = nil
         secureListener?.cancel(); secureListener = nil; securePort = nil
-        httpsRoot = nil; hls = nil; browserAudio = false; airPlayHLS = false
+        httpsRoot = nil; hls = nil; browserAudio = false; airPlayHLS = false; httpPort = 0
         #if DEBUG
         airPlayRequestDiagnostics.removeAll()
         #endif
