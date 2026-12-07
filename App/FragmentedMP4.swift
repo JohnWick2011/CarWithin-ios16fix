@@ -146,9 +146,9 @@ final class CarPlayHLS {
     private var previousArrivalUs: UInt64?
     private var formatGeneration = 0
 
-    init(id: UUID, origin: String) {
+    init(id: UUID) {
         self.id = id
-        baseURL = "\(origin)/airplay/\(id.uuidString)"
+        baseURL = "/airplay/\(id.uuidString)"
     }
 
     func append(sample: Data, keyframe: Bool, format: FragmentedMP4.Format, arrivalUs: UInt64) -> Event {
