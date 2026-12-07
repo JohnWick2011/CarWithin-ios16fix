@@ -143,11 +143,10 @@ final class VideoOutputServer {
         guard !accessUnit.isEmpty else { return }
         queue.async { [weak self] in
             guard let self else { return }
-            if let source = self.testPatternSource {
-                self.testPatternSource = nil
-                source.stop()
-                self.report(CWL("检测到真实视频输入，已自动停止 iPhone 测试视频源"))
-            }
+            // While the diagnostic pattern is enabled, isolate the browser transport and
+            // decoder from the live CarPlay source. Otherwise the first real access unit
+            // immediately stops the test pattern and makes the diagnostic inconclusive.
+            if self.testPatternSource != nil { return }
             self.appendOnQueue(accessUnit, codec: codec)
         }
     }
