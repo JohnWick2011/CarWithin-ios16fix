@@ -21,7 +21,7 @@ import Foundation
 enum BrowserReceiverPage {
     /// Sent with hello/format. An open page from an older app build reloads itself,
     /// because its in-page reconnect would otherwise keep running the old script.
-    static var version: String { "1.0.6-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
+    static var version: String { "1.0.7-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
     static var html: Data {
         if CarWithinLanguage.isEnglish,
            let url = Bundle.main.url(forResource: "Receiver.en", withExtension: "html"),
@@ -119,6 +119,16 @@ const nowUs=()=>performance.now()*1000;
 function setStatus(text,state=''){label.textContent=text;statusEl.classList.toggle('ok',state==='ok');statusEl.classList.toggle('bad',state==='bad')}
 function send(o){if(ws&&ws.readyState===1)ws.send(JSON.stringify(o))}
 function report(type,text){send({type,text:String(text).slice(0,300)})}
+let pageVersionMismatch=false;
+function checkPageVersion(remote){
+ if(remote===PAGE_VERSION)return true;
+ if(!pageVersionMismatch){
+  pageVersionMismatch=true;
+  const message=`页面版本不匹配（本页 ${PAGE_VERSION}，接收端 ${remote||'未知'}），已停止自动刷新；请手动刷新一次页面`;
+  report('error',message);setStatus(message,'bad');
+ }
+ return false;
+}
 // At most one request a second: every forced IDR is ~10× a normal frame, so asking faster than
 // the decoder recovers floods it with keyframes. CarWithin itself resends until one arrives.
 function askKey(reason){const now=performance.now();if(now-lastKeyRequest<1000)return;lastKeyRequest=now;send({type:'keyframe',reason})}
@@ -337,7 +347,7 @@ function connect(){
 }
 function onText(m){
  if(m.type==='hello'){
-  if(m.page!==PAGE_VERSION){location.reload();return}
+  if(!checkPageVersion(m.page))return
   if(PERF[m.perf]){perfMode=m.perf;P=PERF[m.perf]}
   showTouches=!!m.showTouches;audioOffered=!!m.audio;ensureAudioPlayback();
   // Plain HTTP cannot run WebCodecs; offer the HTTPS page when CarWithin serves one.
@@ -652,15 +662,12 @@ setInterval(()=>{
  freezeStage=2;freezeTimes=freezeTimes.filter(t=>now-t<120000);freezeTimes.push(now);
  report('error',`画面仍未恢复（${((now-presentedAt)/1000).toFixed(1)}s，2 分钟内第 ${freezeTimes.length} 次）→ 自动重建播放器`);
  if(freezeTimes.length>=3){
-  const k='carwithin.reloads';
-  let list=[];try{list=JSON.parse(sessionStorage.getItem(k)||'[]')}catch(e){}
-  list=list.filter(t=>Date.now()-t<300000);
-  if(list.length>=2){report('error','自动刷新 2 次仍未恢复，停止自动刷新（请重启 CarPlay）');freezeStage=3;return}
-  list.push(Date.now());try{sessionStorage.setItem(k,JSON.stringify(list))}catch(e){}
-  location.reload();return
+  report('error','自动恢复 3 次仍未恢复，已停止自动重建，避免页面反复刷新和连接风暴；请检查解码器或手动刷新页面');
+  setStatus('视频解码持续失败，已停止自动重建；请手动刷新页面或重启 CarPlay','bad');
+  freezeStage=3;return
  }
- // MSE 上第二次重建仍然冻结：改用 WebCodecs 重建（手动刷新后走 WebCodecs 就一直没问题，
- // 这里把那次「刷新」自动化掉；HTTP 页面没有 WebCodecs，canWebCodecs 为 false 时不动）。
+ // Rebuild the active decoder/connection in place. Never reload the whole page here:
+ // a persistent Safari decoder failure otherwise creates a page-reload/reconnect loop.
  if(!useWebCodecs&&canWebCodecs){useWebCodecs=true;preference('sessionStorage','carwithin.mse','0');report('info','改用 WebCodecs 重建播放器')}
  restart('画面冻结，自动重建播放器');
 },500);
