@@ -21,7 +21,7 @@ import Foundation
 enum BrowserReceiverPage {
     /// Sent with hello/format. An open page from an older app build reloads itself,
     /// because its in-page reconnect would otherwise keep running the old script.
-    static var version: String { "1.0.3-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
+    static var version: String { "1.0.4-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
     static var html: Data {
         if CarWithinLanguage.isEnglish,
            let url = Bundle.main.url(forResource: "Receiver.en", withExtension: "html"),
@@ -88,6 +88,9 @@ function preference(storage,key,value){
 }
 const canMSE=!!MS&&typeof MS.isTypeSupported==='function';
 const canWebCodecs=window.isSecureContext&&typeof VideoDecoder==='function'&&typeof VideoDecoder.isConfigSupported==='function'&&typeof EncodedVideoChunk==='function';
+// iOS 16.x WebKit can expose WebCodecs but fail while decoding AVC samples with an avcC
+// description. Use Annex-B with in-band SPS/PPS on iPhone/iPad; desktop keeps the AVCC path.
+const useAnnexBWebCodecs=/iPhone|iPad|iPod/.test(navigator.userAgent);
 // ?mse=1 forces the compatibility decoder (troubleshooting).
 // Automatic mode remembers, for this browser session, that WebCodecs kept hitching here.
 let useWebCodecs=canWebCodecs&&!/[?&]mse=1/.test(location.search)&&preference('sessionStorage','carwithin.mse')!=='1';
@@ -307,7 +310,7 @@ function boot(){
  video.hidden=useWebCodecs;view.hidden=!useWebCodecs;
  window.carWithinPlayerBooted=true;
  if(typeof WebSocket!=='function'){setStatus('此浏览器缺少 WebSocket。请更新车机浏览器或 Android System WebView。','bad');return}
- if(!useWebCodecs&&!canMSE){setStatus('此浏览器缺少兼容播放器（MediaSource）。请更新浏览器，或在支持 WebCodecs 的浏览器中使用 HTTPS。','bad');return}
+ if(!useWebCodecs&&!canMSE){setStatus('此浏览器不支持 MediaSource；iOS 16.5 等旧版 Safari 请直接使用 HTTPS 默认模式（不要加 ?mse=1）。','bad');return}
  connect();
 }
 // Keep the same identity across socket reconnects, with a separate identity for each page.
@@ -324,7 +327,7 @@ function connect(){
   ping();
   const ready=()=>{
    receiverReady=true;setStatus('已连接，正在等待画面');
-   send({type:'ready',decoder:useWebCodecs?'webcodecs':'mse',viewer:viewerID,audioClock:!!AudioContextClass});sendDisplay();requestAudio()
+   send({type:'ready',decoder:useWebCodecs?'webcodecs':'mse',annexB:useWebCodecs&&useAnnexBWebCodecs,viewer:viewerID,audioClock:!!AudioContextClass});sendDisplay();requestAudio()
   };
   if(useWebCodecs){ready();return}
   setStatus('已连接，正在启动播放器…');bootMSE(ready)
@@ -374,10 +377,11 @@ function armFirstFrameTimer(m){
 let decoder=null,wcConfig=null,wcWaiting=true,wcConfiguring=false,wcPending=[],ctx=null,wcDropped=0,framesDrawn=0,lastDrawAt=0,lastPacketAt=0;
 let drawMs=0,drawCount=0,maxQueue=0;
 // performance.now() of every chunk handed to the decoder and not yet output, oldest first.
-let submitted=[],wcGeneration=0;
+let submitted=[],wcGeneration=0,wcSoftwareFallbackTried=false;
 function b64(s){return Uint8Array.from(atob(s),c=>c.charCodeAt(0))}
 function configureWC(m){
- const config={codec:m.codec,description:b64(m.description),hardwareAcceleration:'prefer-hardware',optimizeForLatency:true};
+ const config={codec:m.codec,hardwareAcceleration:useAnnexBWebCodecs?'no-preference':'prefer-hardware',optimizeForLatency:true};
+ if(m.description)config.description=b64(m.description);
  teardownWC();const generation=wcGeneration;wcConfiguring=true;armFirstFrameTimer(m);setStatus(`正在解码 ${m.name}…`);
  VideoDecoder.isConfigSupported(config).then(r=>{
   if(generation!==wcGeneration)return;
@@ -406,7 +410,23 @@ function startDecoder(){
    if(document.hidden){frame.close();wcDropped++;return}
    const t=performance.now();draw(frame);drawMs+=performance.now()-t;drawCount++;
   },
-  error(e){report('error','WebCodecs 解码错误：'+e.message);recoverWC()}
+  error(e){
+   report('error','WebCodecs 解码错误：'+e.message);
+   // A few iOS WebKit builds advertise hardware H.264 support but fail at runtime.
+   // Retry once with software decoding before declaring the stream unplayable.
+   if(useAnnexBWebCodecs&&wcConfig&&wcConfig.hardwareAcceleration!=='prefer-software'&&!wcSoftwareFallbackTried){
+    wcSoftwareFallbackTried=true;
+    const fallback={...wcConfig,hardwareAcceleration:'prefer-software'};
+    VideoDecoder.isConfigSupported(fallback).then(r=>{
+     if(!r.supported)throw new Error('软件解码不可用');
+     wcConfig=r.config||fallback;
+     try{if(decoder&&decoder.state!=='closed')decoder.close()}catch(_){}
+     startDecoder();askKey('Safari 软件解码重试');
+    }).catch(()=>recoverWC());
+    return;
+   }
+   recoverWC();
+  }
  });
  decoder.configure(wcConfig);wcWaiting=true;submitted=[];
 }
