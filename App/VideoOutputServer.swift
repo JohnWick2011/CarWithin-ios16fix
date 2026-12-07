@@ -817,11 +817,13 @@ final class VideoOutputServer {
                 var packet = Data([keyframe ? BrowserPacket.keyframe.rawValue : BrowserPacket.delta.rawValue])
                 Self.appendTimestamp(frame.arrivalUs, to: &packet)
                 if client.webCodecsAnnexB {
-                    // Annex-B mode carries parameter sets in-band on every IDR. This avoids
-                    // Safari 16.x's fragile AVCDecoderConfigurationRecord path.
-                    for parameterSet in parameters.ordered {
-                        packet.append(contentsOf: [0, 0, 0, 1])
-                        packet.append(parameterSet)
+                    // Annex-B mode carries parameter sets in-band on each IDR only.
+                    // Repeating SPS/PPS before delta pictures can reset older Safari decoders.
+                    if keyframe {
+                        for parameterSet in parameters.ordered {
+                            packet.append(contentsOf: [0, 0, 0, 1])
+                            packet.append(parameterSet)
+                        }
                     }
                     packet.append(annexB)
                 } else {
