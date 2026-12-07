@@ -14,6 +14,7 @@ on:
       - fix/safari-no-websocket-reconnect-loop-20261207
       - fix/ios16-safari-foreground-detection-20261207
       - fix/ios16-safari-decoder-stability-20261207
+      - fix/ios16-safari-avcc-diagnostic-20261207
   workflow_dispatch:
 
 jobs:
