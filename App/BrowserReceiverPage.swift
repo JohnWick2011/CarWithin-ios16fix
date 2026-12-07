@@ -360,7 +360,7 @@ function onText(m){
   return}
  if(m.type==='status'){if(!shown)setStatus(m.text);return}
  if(m.type!=='format')return;
- if(m.page!==PAGE_VERSION){location.reload();return}
+ if(!checkPageVersion(m.page))return
  fmt=m;
  if(m.decoder==='webcodecs')configureWC(m);else formatMSE(m);
 }
