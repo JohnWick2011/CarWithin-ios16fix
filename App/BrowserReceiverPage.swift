@@ -21,7 +21,7 @@ import Foundation
 enum BrowserReceiverPage {
     /// Sent with hello/format. An open page from an older app build reloads itself,
     /// because its in-page reconnect would otherwise keep running the old script.
-    static var version: String { "1.0.7-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
+    static var version: String { "1.0.8-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
     static var html: Data {
         if CarWithinLanguage.isEnglish,
            let url = Bundle.main.url(forResource: "Receiver.en", withExtension: "html"),
@@ -116,6 +116,17 @@ let ws=null,fmt=null,shown=false,receiverReady=false,attempt=0,retryTimer=0,firs
 // Clock sync with CarWithin (µs): offset = server − client, best of the lowest-RTT samples.
 let clockOffset=null,bestRtt=Infinity,bestAt=0,latencies=[];
 const nowUs=()=>performance.now()*1000;
+const isIOSBrowser=/iPhone|iPad|iPod/.test(navigator.userAgent);
+let recentForegroundInteraction=0;
+function noteForegroundInteraction(){recentForegroundInteraction=performance.now()+30000}
+function pageIsHidden(){
+ if(!document.hidden)return false;
+ // iOS 16 Safari can leave pageIsHidden() stale while the page is still the focused,
+ // visible tab. Prefer the active-document signal and recent direct user interaction.
+ if(isIOSBrowser&&document.hasFocus&&document.hasFocus())return false;
+ if(isIOSBrowser&&performance.now()<recentForegroundInteraction)return false;
+ return true;
+}
 function setStatus(text,state=''){label.textContent=text;statusEl.classList.toggle('ok',state==='ok');statusEl.classList.toggle('bad',state==='bad')}
 function send(o){if(ws&&ws.readyState===1)ws.send(JSON.stringify(o))}
 function report(type,text){send({type,text:String(text).slice(0,300)})}
@@ -155,7 +166,7 @@ const mseAudioClock=new Map(),activeAudio=new Set(),audioSchedule=new Map();
 let audioContext=null,audioOffered=false,audioPackets=[],videoStamp=null,videoStampAt=0;
 let audioGestureTimer=0;
 function audioPlaying(){return audioOffered&&audioContext&&audioContext.state==='running'}
-function canStartAudio(){return audioOffered&&shown&&(useWebCodecs||!video.paused)&&!document.hidden}
+function canStartAudio(){return audioOffered&&shown&&(useWebCodecs||!video.paused)&&!pageIsHidden()}
 let audioDropped=0;
 function requestAudio(){if(receiverReady)send({type:'audio',enabled:canStartAudio()&&audioPlaying()})}
 function clearAudio(){
@@ -196,7 +207,7 @@ function packetTimestamp(u){
  return time.getUint32(0)*4294967296+time.getUint32(4);
 }
 function onAudioPacket(u){
- if(!audioPlaying()||u.length<17||document.hidden)return;
+ if(!audioPlaying()||u.length<17||pageIsHidden())return;
  audioPackets.push({u,stamp:packetTimestamp(u),arrival:performance.now()/1000});
  if(audioPackets.length>180){audioPackets.shift();audioDropped++}
 }
@@ -229,7 +240,7 @@ function adjustAudioBuffer(state,packet,previous,underrun){
  }
 }
 function drainAudio(){
- if(!audioPlaying()||document.hidden)return;
+ if(!audioPlaying()||pageIsHidden())return;
  const clock=videoClock(),current=audioContext.currentTime;
  const pending=audioPackets;audioPackets=[];
  const deferred=new Set(),newest=new Map();
@@ -423,7 +434,7 @@ function startDecoder(){
    submitted.shift();
    // Draw at once: the compositor shows the newest canvas content at each refresh. Waiting for
    // requestAnimationFrame added a frame of latency and Safari throttles it, dropping frames.
-   if(document.hidden){frame.close();wcDropped++;return}
+   if(pageIsHidden()){frame.close();wcDropped++;return}
    const t=performance.now();draw(frame);drawMs+=performance.now()-t;drawCount++;
   },
   error(e){
@@ -459,7 +470,7 @@ function onPacketWC(u){
  const key=u[0]===1,ts=packetTimestamp(u),data=u.subarray(9);
  lastPacketAt=performance.now();
  // A hidden page shows nothing: skip decoding and resume at a keyframe when it is visible again.
- if(document.hidden){wcWaiting=true;wcDropped++;return}
+ if(pageIsHidden()){wcWaiting=true;wcDropped++;return}
  maxQueue=Math.max(maxQueue,decoder.decodeQueueSize);
  if(wcWaiting){if(!key){wcDropped++;askKey('等待关键帧');return}wcWaiting=false}
  // A real backlog means this device decodes slower than it receives: skip to the next keyframe.
@@ -483,7 +494,7 @@ function teardownWC(){
 }
 // Packets keep arriving but nothing is drawn: the decoder is wedged.
 setInterval(()=>{
- if(!useWebCodecs||!decoder||document.hidden||!shown)return;
+ if(!useWebCodecs||!decoder||pageIsHidden()||!shown)return;
  const now=performance.now();
  if(now-lastPacketAt<1000&&now-lastDrawAt>2000){report('info','WebCodecs 无输出，重建解码器');lastDrawAt=now;recoverWC()}
 },500);
@@ -610,7 +621,7 @@ setInterval(()=>{
  if(lag>P.jump){hitch('延迟过高');if(latest!==null&&latest>now+0.5)video.currentTime=latest+frameSeconds/2;else if(!jumpOnKey){jumpOnKey=true;askKey('延迟过高')}}
  video.playbackRate=lag>P.faster?1.5:lag>P.fast?1.15:1;
  // Playhead stuck although newer frames are buffered: the decoder is wedged.
- if(Math.abs(now-lastTime)<0.001&&lag>0.3&&!document.hidden){
+ if(Math.abs(now-lastTime)<0.001&&lag>0.3&&!pageIsHidden()){
   if(!stallSince)stallSince=performance.now();
   const stuck=performance.now()-stallSince;
   if(stuck>1500&&!jumpOnKey){video.play().catch(()=>{});jumpOnKey=true;askKey('播放停滞');hitch('播放停滞')}
@@ -652,7 +663,7 @@ function softRecover(reason){
  askKey(reason);
 }
 setInterval(()=>{
- if(document.hidden||!shown||!receiverReady)return;
+ if(pageIsHidden()||!shown||!receiverReady)return;
  if(!useWebCodecs&&video.paused)return;
  const n=presentedFrames();if(n<0)return;
  const now=performance.now();
@@ -677,7 +688,7 @@ setInterval(()=>{
 // Heartbeat: the iPhone log then knows whether packets reached this page and whether pictures moved.
 setInterval(()=>{
  if(!receiverReady)return;
- send({type:'hb',frames:presentedFrames(),hidden:document.hidden,rs:video.readyState,ct:useWebCodecs?0:video.currentTime,be:useWebCodecs?0:bufferedEnd(),paused:video.paused,q:queue.length,up:useWebCodecs?false:!!(source&&source.updating)});
+ send({type:'hb',frames:presentedFrames(),hidden:pageIsHidden(),focused:document.hasFocus?document.hasFocus():null,visibility:document.visibilityState,rs:video.readyState,ct:useWebCodecs?0:video.currentTime,be:useWebCodecs?0:bufferedEnd(),paused:useWebCodecs?false:video.paused,q:queue.length,up:useWebCodecs?false:!!(source&&source.updating)});
 },2000);
 
 
@@ -702,7 +713,7 @@ setInterval(()=>{
  statsEl.textContent=lines.concat(audio).join('\n');bytesIn=0;latencies=[];
  // ?debug=1 mirrors the stats into the iPhone log every 5 s.
  if(debug&&++debugTick%5===0){
-  report('info',lines.join(' | ')+` | 收=${received} 隐藏=${document.hidden}`);
+  report('info',lines.join(' | ')+` | 收=${received} 隐藏=${pageIsHidden()}`);
   if(audio.length)report('info',audio.join(' | '));
  }
 },1000);
@@ -737,6 +748,7 @@ function removeFinger(key){
 // iOS Safari uses native Touch Events; desktop browsers retain Pointer Events.
 if(/iPhone|iPad|iPod/.test(navigator.userAgent)){
  touchLayer.addEventListener('touchstart',e=>{
+  noteForegroundInteraction();
   for(const t of e.changedTouches)addFinger('t'+t.identifier,t.clientX,t.clientY);
   sendFingers();e.preventDefault();wake();
  },{passive:false});
@@ -766,10 +778,11 @@ if(/iPhone|iPad|iPod/.test(navigator.userAgent)){
 touchLayer.addEventListener('contextmenu',e=>e.preventDefault());
 document.addEventListener('mousemove',wake);
 document.addEventListener('visibilitychange',()=>{
- if(document.hidden)clearAudio();
+ const hidden=pageIsHidden();
+ if(hidden)clearAudio();
  ensureAudioPlayback();
- if(document.hidden&&fingers.size){fingers.forEach(f=>{if(f.dot)f.dot.remove()});fingers.clear();send({type:'touches',points:[]})}
- if(!document.hidden&&useWebCodecs&&decoder){wcWaiting=true;askKey('页面回到前台')}
+ if(hidden&&fingers.size){fingers.forEach(f=>{if(f.dot)f.dot.remove()});fingers.clear();send({type:'touches',points:[]})}
+ if(!hidden&&useWebCodecs&&decoder){wcWaiting=true;askKey('页面回到前台')}
 });
 $('#full').onclick=()=>{const d=document.documentElement;(d.requestFullscreen||d.webkitRequestFullscreen||(()=>{})).call(d)};
 function isFullscreen(){return !!(document.fullscreenElement||document.webkitFullscreenElement)}
@@ -785,7 +798,7 @@ if(!canWebCodecs&&location.protocol==='https:')report('info','HTTPS 页面但浏
 // screen. Sent on connect and again when the window settles after a resize (fullscreen, split).
 let refreshHz=0,h265Ok=null,resizeTimer=0;
 function measureRefresh(){
- if(document.hidden)return;let n=0,t0=0;
+ if(pageIsHidden())return;let n=0,t0=0;
  const step=t=>{if(!t0)t0=t;n++;if(t-t0<1000){requestAnimationFrame(step);return}
   refreshHz=Math.round((n-1)*1000/(t-t0));sendDisplay()};
  requestAnimationFrame(step);
