@@ -88,14 +88,19 @@ struct ReceiverConfiguration {
 
     /// H.264 4:2:0 requires even dimensions. Keep the source canvas within 1080p pixel area
     /// and a 1920-pixel long edge, including for portrait instrument layouts.
-    static func scaledCarPlayRenderSize(width: Int, height: Int, scale: Double) -> (width: Int, height: Int) {
+    static func scaledCarPlayRenderSize(width: Int, height: Int, scale: Double,
+                                        maximumPixelArea: Double = 1920.0 * 1080.0) -> (width: Int, height: Int) {
         let safeWidth = Double(max(width, 1)), safeHeight = Double(max(height, 1))
-        let maximumScale = min(1920.0 / max(safeWidth, safeHeight), (1920.0 * 1080.0 / (safeWidth * safeHeight)).squareRoot())
-        let boundedScale = min(max(1.0, scale), maximumScale)
+        let maximumScale = min(1920.0 / max(safeWidth, safeHeight),
+                               (maximumPixelArea / (safeWidth * safeHeight)).squareRoot())
+        // CarPlay requires at least 320 pixels on each side. Allow scales below 1.0
+        // so the extended NS150LA presets can genuinely enlarge UI elements.
+        let minimumScale = max(320.0 / safeWidth, 320.0 / safeHeight)
+        let boundedScale = min(max(minimumScale, scale), maximumScale)
         func even(_ value: Double) -> Int {
             max(320, Int(value.rounded()) / 2 * 2)
         }
-        return (even(Double(width) * boundedScale), even(Double(height) * boundedScale))
+        return (even(safeWidth * boundedScale), even(safeHeight * boundedScale))
     }
 
     /// Migrate the previous four physical-width presets without changing their visual meaning.
