@@ -1313,7 +1313,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return DisplayPlan(width: width, height: height, fps: fps, codec: codec, iconWidthMM: iconWidthMM)
         }
         let scale = ReceiverConfiguration.iconRenderScale(forWidthPresetMM: iconWidthMM)
-        let size = ReceiverConfiguration.scaledCarPlayRenderSize(width: width, height: height, scale: scale)
+        // NS150LA's portrait source canvas can use up to 1792×1536 so its
+        // 1.75× and 2.0× presets remain distinct instead of both hitting 1080p-area clamping.
+        let maximumPixelArea = outputMode.motorcycleProfile == .ns150la
+            ? 1920.0 * 1536.0 : 1920.0 * 1080.0
+        let size = ReceiverConfiguration.scaledCarPlayRenderSize(
+            width: width, height: height, scale: scale, maximumPixelArea: maximumPixelArea)
         return DisplayPlan(width: size.width, height: size.height, fps: fps, codec: codec, iconWidthMM: iconWidthMM)
     }
 
