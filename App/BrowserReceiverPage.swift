@@ -21,7 +21,7 @@ import Foundation
 enum BrowserReceiverPage {
     /// Sent with hello/format. An open page from an older app build reloads itself,
     /// because its in-page reconnect would otherwise keep running the old script.
-    static var version: String { "1.0.11-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
+    static var version: String { "1.0.12-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
     static var html: Data {
         if CarWithinLanguage.isEnglish,
            let url = Bundle.main.url(forResource: "Receiver.en", withExtension: "html"),
@@ -120,6 +120,16 @@ let ws=null,fmt=null,shown=false,receiverReady=false,attempt=0,retryTimer=0,firs
 let clockOffset=null,bestRtt=Infinity,bestAt=0,latencies=[];
 const nowUs=()=>performance.now()*1000;
 const isIOSBrowser=/iPhone|iPad|iPod/.test(navigator.userAgent);
+// iOS 16.x Safari: WebCodecs may be missing, or present but presenting only the first picture,
+// and iPhone Safari has no MediaSource before iOS 17. Native HLS (<video src=.m3u8>) always works.
+// iOS 16 therefore starts with HLS; ?wc=1 tries WebCodecs there, ?hls=1 forces HLS everywhere.
+// A page that had to fall back remembers that for this tab (like ?mse=1 does).
+const iosMajor=()=>{const m=navigator.userAgent.match(/OS (\d+)_/);return m?parseInt(m[1],10):0};
+const canNativeHLS=isIOSBrowser&&!!(video.canPlayType('application/vnd.apple.mpegurl')||video.canPlayType('application/x-mpegURL'));
+const forceNativeHLS=/[?&]hls=1(?:&|$)/.test(location.search);
+const forceWebCodecs=/[?&]wc=1(?:&|$)/.test(location.search);
+function wantsNativeHLS(){return canNativeHLS&&(forceNativeHLS||preference('sessionStorage','carwithin.hls')==='1'||(iosMajor()&&iosMajor()<=16&&!forceWebCodecs))}
+function rememberNativeHLS(){preference('sessionStorage','carwithin.hls','1')}
 let recentForegroundInteraction=0;
 function noteForegroundInteraction(){recentForegroundInteraction=performance.now()+30000}
 function pageIsHidden(){
@@ -331,6 +341,9 @@ function restart(reason,notify=true){
  retryTimer=setTimeout(()=>{retryTimer=0;boot()},delay);
 }
 function boot(){
+ // No WebCodecs and no MediaSource (iOS 16.0–16.3), or a decoder that already failed in this
+ // tab: skip the low-latency attempt and connect straight into Safari's native HLS player.
+ if(nativeHLS||wantsNativeHLS()){useWebCodecs=false;video.hidden=false;view.hidden=true;connect();return}
  video.hidden=useWebCodecs;view.hidden=!useWebCodecs;
  window.carWithinPlayerBooted=true;
  if(typeof WebSocket!=='function'){setStatus('此浏览器缺少 WebSocket。请更新车机浏览器或 Android System WebView。','bad');return}
@@ -347,11 +360,11 @@ const viewerID=viewerHex.replace(/^(........)(....)(....)(....)(............)$/,
 async function startNativeHLS(reason){
  if(nativeHLS)return true;
  if(hlsStarting)return false;
- const hlsType=video.canPlayType('application/vnd.apple.mpegurl')||video.canPlayType('application/x-mpegURL');
- if(!isIOSBrowser||!hlsType)return false;
+ if(!canNativeHLS)return false;
  hlsStarting=true;nativeHLS=true;useWebCodecs=false;
+ rememberNativeHLS();
  teardownWC();teardownMSE();view.hidden=true;video.hidden=false;
- report('info',`Safari WebCodecs 解码失败，切换原生 HLS：${reason}`);
+ report('info',`切换 Safari 原生 HLS：${reason}`);
  setStatus('正在切换 Safari 原生 HLS 播放…');
  send({type:'ready',decoder:'hls',viewer:viewerID,audioClock:!!AudioContextClass});
  sendDisplay();requestAudio();
@@ -368,21 +381,76 @@ async function startNativeHLS(reason){
    await new Promise(resolve=>setTimeout(resolve,500));
   }
   if(!ready)throw new Error('等待 HLS 关键帧超时');
+  hlsURL=playlist;
   video.src=playlist;video.load();
-  await video.play();
+  try{await video.play()}catch(e){if(e.name!=='AbortError')throw e}
   report('info','Safari 原生 HLS 播放列表已加载');
   return true;
  }catch(error){
   report('error','Safari 原生 HLS 启动失败：'+error.message);
   setStatus('Safari 原生 HLS 启动失败：'+error.message,'bad');
+  // Keep the connection; try again later instead of sitting on a dead player.
+  nativeHLS=false;hlsURL='';
+  if(!retryTimer)retryTimer=setTimeout(()=>{retryTimer=0;boot()},3000);
   return false;
  }finally{hlsStarting=false}
 }
+// ---------- native HLS playback keep-alive ----------
+// A live playlist stops advancing when Safari's media loader gives up (404 on a reload, a
+// stalled connection, or the tab having been backgrounded). The page then shows the last
+// picture forever, and only a manual refresh loaded newer segments. Detect that and reload.
+let hlsURL='',hlsLastTime=-1,hlsStallSince=0,hlsReloads=[];
+function hlsReload(reason){
+ const now=performance.now();hlsReloads=hlsReloads.filter(t=>now-t<60000);
+ report('info','Safari 原生 HLS 重新加载：'+reason);
+ if(hlsReloads.length>=4){
+  // Reloading the same URL does not help any more: ask CarWithin for a fresh playlist.
+  hlsReloads=[];nativeHLS=false;hlsURL='';
+  try{video.pause();video.removeAttribute('src');video.load()}catch(e){}
+  if(!retryTimer)retryTimer=setTimeout(()=>{retryTimer=0;boot()},1000);
+  return
+ }
+ hlsReloads.push(now);
+ try{
+  const end=video.buffered&&video.buffered.length?video.buffered.end(video.buffered.length-1):0;
+  if(end>video.currentTime+0.5){video.currentTime=end-0.05;video.play().catch(()=>{})}
+  else{video.load();video.play().catch(()=>{})}
+ }catch(e){}
+}
+setInterval(()=>{
+ if(!nativeHLS||!hlsURL||pageIsHidden()||video.paused||video.ended||video.readyState<2)return;
+ const now=performance.now(),t=video.currentTime;
+ if(Math.abs(t-hlsLastTime)>0.04){hlsLastTime=t;hlsStallSince=0;return}
+ if(!hlsStallSince){hlsStallSince=now;return}
+ // TARGETDURATION is 3 s; give the loader two targets before deciding it is stuck.
+ if(now-hlsStallSince>6000){hlsStallSince=0;hitch('HLS 停滞');hlsReload('播放位置 6 秒未前进')}
+},1000);
+video.addEventListener('error',()=>{
+ if(!nativeHLS)return;
+ const e=video.error;report('error','Safari 原生 HLS 播放失败：'+(e&&e.message?e.message:(e?e.code:'未知错误'))+'，正在重新加载');
+ setStatus('Safari 原生 HLS 播放中断，正在重新加载…','bad');
+ // Nothing ever loaded: on a self-signed HTTPS page Safari's media loader usually did not
+ // accept the certificate the user allowed for the page itself. Offer the certificate setup.
+ if(video.readyState<2&&hlsReloads.length>=2){fastLink.href='/https-setup';fastLink.hidden=false;setStatus('HLS 无法加载：请先安装 HTTPS 证书（右上角「配置 HTTPS」），或改用 HTTP 地址打开本页','bad')}
+ hlsReload('播放器错误');
+});
+video.addEventListener('ended',()=>{if(nativeHLS)hlsReload('直播被当作点播结束')});
+video.addEventListener('playing',()=>{if(nativeHLS){hold.hidden=true;firstFrame();hlsStallSince=0}});
 function connect(){
  setStatus('正在连接 CarWithin…');
  ws=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}/stream`);ws.binaryType='arraybuffer';
  ws.onopen=()=>{
   ping();
+  if(wantsNativeHLS()&&!nativeHLS){startNativeHLS('iOS Safari 兼容模式');return}
+  if(nativeHLS){
+   // A WebSocket reconnect must not re-announce this page as an MSE viewer: that would make
+   // CarWithin stop the HLS playlist this <video> is still playing.
+   receiverReady=true;if(video.readyState>=2)shown=true;
+  hold.hidden=true;
+   send({type:'ready',decoder:'hls',viewer:viewerID,audioClock:!!AudioContextClass});sendDisplay();requestAudio();
+   if(video.paused)video.play().catch(()=>{});
+   return
+  }
   const ready=()=>{
    receiverReady=true;setStatus('已连接，正在等待画面');
    send({type:'ready',decoder:useWebCodecs?'webcodecs':'mse',annexB:useWebCodecs&&useAnnexBWebCodecs,viewer:viewerID,audioClock:!!AudioContextClass});sendDisplay();requestAudio()
@@ -401,6 +469,11 @@ function onText(m){
   // Plain HTTP cannot run WebCodecs; offer the HTTPS page when CarWithin serves one.
   if(!canWebCodecs&&location.protocol==='http:'&&m.securePort>0){fastLink.href='/https-setup';fastLink.hidden=false}
   return}
+ if(m.type==='fallback'){
+ // CarWithin keeps sending access units while this page presents nothing: the decoder is
+ // wedged without reporting an error. Only Safari has the native HLS escape hatch.
+ if(isIOSBrowser&&canNativeHLS&&!nativeHLS)startNativeHLS(m.reason||'接收端检测到画面未更新');
+ return}
  if(m.type==='pong'){
   if(typeof m.t0!=='number')return;
   const t3=nowUs(),rtt=t3-m.t0;
@@ -417,7 +490,9 @@ function ping(){if(ws&&ws.readyState===1)send({type:'ping',t0:nowUs()})}
 setInterval(ping,1000);
 function firstFrame(){
  if(shown)return;shown=true;attempt=0;hold.hidden=true;clearTimeout(firstFrameTimer);
- if(fmt)setStatus(`CarPlay ${fmt.width}×${fmt.height} · ${fmt.fps} · ${fmt.name} · ${connectionProtocol}`,'ok');wake();
+ if(fmt)setStatus(`CarPlay ${fmt.width}×${fmt.height} · ${fmt.fps} · ${fmt.name} · ${connectionProtocol}`,'ok');
+ else if(nativeHLS)setStatus(`CarPlay · Safari 原生 HLS · ${connectionProtocol}`,'ok');
+ wake();
  if(useWebCodecs)ensureAudioPlayback();
 }
 function tryMSE(m,reason){
@@ -431,6 +506,9 @@ function armFirstFrameTimer(m){
  clearTimeout(firstFrameTimer);
  firstFrameTimer=setTimeout(()=>{
   if(shown)return;
+  // iOS 16 Safari can configure WebCodecs and still never present a frame. MSE is not
+  // available there either, so the only working decoder is the native HLS player.
+  if(isIOSBrowser&&canNativeHLS){startNativeHLS('首帧超时');return}
   if(tryMSE(m,'低延迟首帧超时'))return;
   const hint=m.name==='H.265'?'，此浏览器可能不支持硬件 H.265，请改用 H.264':'';
   const message=`首帧超时（${useWebCodecs?'WebCodecs':'MSE'}）${hint}；已保持连接，不再自动重连`;
@@ -460,6 +538,7 @@ function configureWC(m){
  }).catch(e=>{
   if(generation!==wcGeneration)return;
   wcConfiguring=false;wcPending=[];
+  if(isIOSBrowser&&canNativeHLS){startNativeHLS('低延迟解码不可用：'+e.message);return}
   if(tryMSE(m,'低延迟解码不可用'))return;
   report('error','WebCodecs 不可用：'+e.message);teardown();
   setStatus(m.name==='H.265'?'此浏览器无法播放 H.265。请在 CarWithin 改用 H.264 后重启 CarPlay。':'此浏览器无法解码当前 H.264。请试用 720P、30 FPS，或更新车机浏览器。','bad');
@@ -513,7 +592,7 @@ function draw(f){
  if(view.width!==f.displayWidth||view.height!==f.displayHeight){view.width=f.displayWidth;view.height=f.displayHeight}
  ctx.drawImage(f,0,0);videoStamp=f.timestamp;videoStampAt=performance.now();
  if(clockOffset!==null){const l=(nowUs()+clockOffset-f.timestamp)/1000;if(l>-50&&l<5000)latencies.push(l)}
- f.close();framesDrawn++;lastDrawAt=performance.now();firstFrame();
+ f.close();framesDrawn++;lastDrawAt=performance.now();wcRecoveries=0;firstFrame();
 }
 function onPacketWC(u){
  if(u.length<10)return;
@@ -544,12 +623,28 @@ function teardownWC(){
  decoder=null;wcConfig=null;wcPending=[];wcConfiguring=false;
  // The canvas keeps the last picture while reconnecting.
 }
-// Packets keep arriving but nothing is drawn: the decoder is wedged.
+// Packets keep arriving but nothing is drawn: the decoder is wedged. Rebuilding it once is
+// normal on iOS 16; rebuilding it repeatedly without a single picture means WebCodecs cannot
+// decode this stream here, and Safari must switch to native HLS instead of looping forever.
+let wcRecoveries=0,wcSlowSeconds=0,wcSlowReceived=0,wcSlowDrawn=0;
 setInterval(()=>{
  if(!useWebCodecs||!decoder||pageIsHidden()||!shown)return;
  const now=performance.now();
- if(now-lastPacketAt<1000&&now-lastDrawAt>2000){report('info','WebCodecs 无输出，重建解码器');lastDrawAt=now;recoverWC()}
+ if(now-lastPacketAt<1000&&now-lastDrawAt>2000){
+  report('info','WebCodecs 无输出，重建解码器');lastDrawAt=now;
+  if(++wcRecoveries>=2&&canNativeHLS){startNativeHLS('WebCodecs 连续无画面输出');return}
+  recoverWC()
+ }
 },500);
+// Decoding "succeeds" but yields a picture every few seconds while access units pour in.
+setInterval(()=>{
+ if(!useWebCodecs||!shown||pageIsHidden()||!canNativeHLS){wcSlowSeconds=0;wcSlowReceived=received;wcSlowDrawn=framesDrawn;return}
+ const packets=received-wcSlowReceived,drawn=framesDrawn-wcSlowDrawn;
+ wcSlowReceived=received;wcSlowDrawn=framesDrawn;
+ // A quiet CarPlay screen sends few packets; only a stream that is received but not shown counts.
+ wcSlowSeconds=packets>=5&&drawn<3?wcSlowSeconds+1:0;
+ if(wcSlowSeconds>=3){wcSlowSeconds=0;report('error',`WebCodecs 收到 ${packets} 包但 3 秒内仅显示 ${drawn} 帧`);startNativeHLS('WebCodecs 画面几乎不更新')}
+},1000);
 
 // ---------- MSE ----------
 let media=null,source=null,objectURL='',mediaTag=null,mediaOpenTimer=0,queue=[],keyTimes=[],nextPts=0,frameSeconds=1/60;
@@ -658,7 +753,8 @@ function afterUpdate(){
 video.addEventListener('loadeddata',firstFrame);
 video.addEventListener('playing',()=>{startPlayback.hidden=true;firstFrame();ensureAudioPlayback()});
 video.addEventListener('error',()=>{
- if(nativeHLS){const e=video.error;report('error','Safari 原生 HLS 播放失败：'+(e&&e.message?e.message:(e?e.code:'未知错误')));setStatus('Safari 原生 HLS 播放失败，请检查 HLS 日志','bad');return}
+ // Native HLS errors are handled by the keep-alive listener above (reload / restart).
+ if(nativeHLS)return;
  if(useWebCodecs||!media)return;
  const e=video.error,codec=fmt?fmt.name:'视频';
  report('error',`${codec} 解码失败（${e?e.code:'?'} ${e&&e.message?e.message:''}）`);
@@ -687,7 +783,7 @@ setInterval(()=>{
 
 // currentTime check fires then, so the picture stays frozen until the page is reloaded. Watch
 // *presented frames* instead and repair the pipeline in place, without a manual refresh.
-function bufferedEnd(){try{return source&&source.buffered.length?source.buffered.end(source.buffered.length-1):0}catch(e){return 0}}
+function bufferedEnd(){try{if(source&&source.buffered.length)return source.buffered.end(source.buffered.length-1);if(video.buffered&&video.buffered.length)return video.buffered.end(video.buffered.length-1)}catch(e){}return 0}
 // requestVideoFrameCallback fires once per picture the browser actually presents, which is exactly
 // the signal a frozen picture stops producing. Fall back to getVideoPlaybackQuality when absent.
 let presentedCallbacks=0,hookedVideoFrames=false;
@@ -707,6 +803,7 @@ function presentedFrames(){
 let presentedAt=performance.now(),presentedValue=-1,freezeSince=0,freezeStage=0,freezeTimes=[];
 function softRecover(reason){
  try{
+  if(nativeHLS){hlsReload(reason);return}
   if(!useWebCodecs){
    const end=bufferedEnd();
    if(end>video.currentTime+0.02)video.currentTime=end-0.02;
@@ -725,7 +822,7 @@ setInterval(()=>{
  if(idle<3000)return;
  if(!freezeSince){
   freezeSince=now;freezeStage=1;lastKeyAt=0;
-  report('error',`画面冻结 ${(idle/1000).toFixed(1)}s（${useWebCodecs?'WebCodecs':'MSE'}，就绪 ${video.readyState}，暂停 ${video.paused}，当前 ${(useWebCodecs?0:video.currentTime).toFixed(2)}，缓冲 ${(useWebCodecs?0:bufferedEnd()).toFixed(2)}，队列 ${queue.length}，追加中 ${source?source.updating:'-'}）→ 就地恢复`);
+  report('error',`画面冻结 ${(idle/1000).toFixed(1)}s（${nativeHLS?'HLS':useWebCodecs?'WebCodecs':'MSE'}，就绪 ${video.readyState}，暂停 ${video.paused}，当前 ${(useWebCodecs?0:video.currentTime).toFixed(2)}，缓冲 ${(useWebCodecs?0:bufferedEnd()).toFixed(2)}，队列 ${queue.length}，追加中 ${source?source.updating:'-'}）→ 就地恢复`);
   softRecover('画面冻结');return
  }
  if(now-freezeSince<2500||freezeStage>1)return;
@@ -834,6 +931,7 @@ document.addEventListener('visibilitychange',()=>{
  const hidden=pageIsHidden();
  if(hidden)clearAudio();
  ensureAudioPlayback();
+ if(!hidden&&nativeHLS&&hlsURL){hlsStallSince=0;video.play().catch(()=>{});if(video.readyState<2)hlsReload('页面回到前台')}
  if(hidden&&fingers.size){fingers.forEach(f=>{if(f.dot)f.dot.remove()});fingers.clear();send({type:'touches',points:[]})}
  if(!hidden&&useWebCodecs&&decoder){wcWaiting=true;askKey('页面回到前台')}
 });

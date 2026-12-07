@@ -57,6 +57,10 @@ final class VideoOutputServer {
         var presentedFrames = -1
         var presentedStillSince: Date?
         var freezeLoggedAt: Date?
+        /// When the server last told a WebCodecs page that its picture is not advancing.
+        var fallbackSuggestedAt: Date?
+        /// Frames pushed at the previous heartbeat, to tell a moving stream from a still screen.
+        var fallbackSentFrames = 0
         var lastHeartbeatAt: Date?
         var heartbeats = 0
         var sentFrames = 0
@@ -121,6 +125,9 @@ final class VideoOutputServer {
     /// Optional iPhone-side H.264 source used to verify the complete browser transport path.
     private var testPatternSource: TestPatternVideoSource?
     private var hlsKeyframeTimer: DispatchSourceTimer?
+    /// True while the HLS playlist also feeds an AirPlay video receiver, which needs it for the
+    /// whole session. Browser-only HLS is released as soon as the last Safari page is gone.
+    private var airPlayHLS = false
     #if DEBUG
     private var airPlayRequestDiagnostics = Set<String>()
     #endif
@@ -198,12 +205,13 @@ final class VideoOutputServer {
         self.browserAudio = browserAudio
         if let airPlayStreamID, let airPlayAddress {
             hls = CarPlayHLS(id: airPlayStreamID)
+            airPlayHLS = true
             // A static CarPlay screen may stop emitting frames. Requests must not depend
             // on append(), otherwise the live playlist can never advance again.
             let timer = DispatchSource.makeTimerSource(queue: queue)
             timer.schedule(deadline: .now() + 1, repeating: 1)
             timer.setEventHandler { [weak self] in
-                guard let self, self.hls != nil else { return }
+                guard let self, self.hls != nil, self.airPlayHLS || self.hasNativeHLSViewer else { return }
                 self.onKeyframeRequest?(CWL("AirPlay 分段"))
             }
             timer.resume(); hlsKeyframeTimer = timer
@@ -657,8 +665,13 @@ final class VideoOutputServer {
                 client.presentedStillSince = nil
             } else if client.presentedStillSince == nil {
                 client.presentedStillSince = Date()
-            } else if let since = client.presentedStillSince, Date().timeIntervalSince(since) >= 4,
-                      client.freezeLoggedAt.map({ Date().timeIntervalSince($0) > 10 }) ?? true {
+                client.fallbackSentFrames = client.sentFrames
+            } else if let since = client.presentedStillSince, Date().timeIntervalSince(since) >= 4 {
+                // Frames pushed since the previous heartbeat (2 s). A still CarPlay screen sends
+                // almost nothing; a wedged decoder keeps receiving a full stream.
+                let pushed = client.sentFrames - client.fallbackSentFrames
+                client.fallbackSentFrames = client.sentFrames
+                guard client.freezeLoggedAt.map({ Date().timeIntervalSince($0) > 10 }) ?? true else { break }
                 client.freezeLoggedAt = Date()
                 let hidden = object["hidden"] as? Bool == true
                 let paused = object["paused"] as? Bool == true
@@ -667,6 +680,17 @@ final class VideoOutputServer {
                            [String(describing: client.peer), String(Int(Date().timeIntervalSince(since))),
                             String(frames), String(client.sentFrames), String(rs),
                             String(describing: paused), String(describing: hidden)]))
+                // iOS 16 Safari can accept a WebCodecs configuration and then present only the
+                // first picture. Packets keep flowing, so the decoder error callback never fires
+                // and the page cannot tell a wedged decoder from a quiet CarPlay screen. The
+                // server can: it keeps pushing access units while nothing is presented.
+                if client.webCodecs, !client.nativeHLS, !hidden, !paused, pushed >= 15,
+                   client.fallbackSuggestedAt.map({ Date().timeIntervalSince($0) > 15 }) ?? true {
+                    client.fallbackSuggestedAt = Date()
+                    onLog?(CWL("{1} 已推送 {2} 帧但画面未更新，建议 Safari 切换原生 HLS",
+                               [String(describing: client.peer), String(client.sentFrames)]))
+                    sendJSON(["type": "fallback", "reason": CWL("接收端已推送视频但画面未更新")], to: client)
+                }
             }
         case "struggling":
             guard client.id == primaryBrowser else { break }
@@ -691,14 +715,33 @@ final class VideoOutputServer {
             let timer = DispatchSource.makeTimerSource(queue: queue)
             timer.schedule(deadline: .now() + 0.2, repeating: 1)
             timer.setEventHandler { [weak self] in
-                guard let self, self.hls != nil else { return }
+                guard let self, self.hls != nil, self.airPlayHLS || self.hasNativeHLSViewer else {
+                    // No Safari page needs the playlist any more: stop forcing a keyframe every
+                    // second and let frames flow to the low-latency viewers only.
+                    self?.releaseBrowserHLSIfUnused()
+                    return
+                }
                 self.onKeyframeRequest?(CWL("Safari 原生 HLS 等待关键帧"))
             }
             timer.resume(); hlsKeyframeTimer = timer
         }
         guard let hls else { return "/" }
         report(CWL("Safari 原生 HLS 已启动：{1}", [String(describing: hls.id.uuidString)]))
+        onKeyframeRequest?(CWL("Safari 原生 HLS 启动"))
         return "/airplay/\(hls.id.uuidString)/master.m3u8"
+    }
+
+    private var hasNativeHLSViewer: Bool {
+        clients.values.contains { $0.mode == .webSocket && $0.nativeHLS && $0.browserReady }
+    }
+
+    /// Browser-only HLS is a fallback for one page. Once that page is gone the server stops
+    /// forcing keyframes, and a later page starts a fresh playlist.
+    private func releaseBrowserHLSIfUnused() {
+        guard !airPlayHLS, hls != nil, !hasNativeHLSViewer else { return }
+        hlsKeyframeTimer?.cancel(); hlsKeyframeTimer = nil
+        hls = nil
+        report(CWL("Safari 原生 HLS 已停止（没有接收页面）"))
     }
 
     private func setTestPatternOnQueue(_ enabled: Bool) {
@@ -759,7 +802,10 @@ final class VideoOutputServer {
             let event = hls.append(sample: sample, keyframe: keyframe, format: format, arrivalUs: Self.nowUs())
             if event == .ready { onAirPlayReady?(hls.id) }
             if event == .keyframeNeeded { onKeyframeRequest?(CWL("AirPlay 分段")) }
-            return
+            // The playlist is only one of the outputs. WebCodecs/MSE viewers and /video.h264
+            // clients must keep receiving this access unit: returning here froze every other
+            // viewer as soon as one Safari page started HLS (including a page that reloaded
+            // back into WebCodecs mode).
         }
         let frame = Frame(annexB: annexB, sample: sample, keyframe: keyframe, arrivalUs: Self.nowUs())
         cache(frame)
@@ -994,6 +1040,10 @@ final class VideoOutputServer {
     private func remove(_ client: Client, reason: String?) {
         guard clients.removeValue(forKey: client.id) != nil else { return }
         if client.mode == .webSocket { updatePrimaryDisplay() }
+        if client.nativeHLS, !airPlayHLS {
+            // Give a reloading page time to come back before tearing its playlist down.
+            queue.asyncAfter(deadline: .now() + 4) { [weak self] in self?.releaseBrowserHLSIfUnused() }
+        }
         if client.touching { onTouches?(client.id.uuidString, []); client.touching = false }
         if let reason { report(reason) }
         else if client.mode != .request { report(CWL("{1} 已断开（剩余 {2} 台）", [String(describing: client.peer), String(describing: viewerCount)])) }
@@ -1013,7 +1063,7 @@ final class VideoOutputServer {
         hlsKeyframeTimer?.cancel(); hlsKeyframeTimer = nil
         generation = UUID(); listener?.cancel(); listener = nil
         secureListener?.cancel(); secureListener = nil; securePort = nil
-        httpsRoot = nil; hls = nil; browserAudio = false
+        httpsRoot = nil; hls = nil; browserAudio = false; airPlayHLS = false
         #if DEBUG
         airPlayRequestDiagnostics.removeAll()
         #endif

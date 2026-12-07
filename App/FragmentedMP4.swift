@@ -119,8 +119,9 @@ enum FragmentedMP4 {
     }
 }
 
-/// Rolling, video-only HLS for AVPlayer and AirPlay video receivers. Access stays scoped
-/// to the current session URL, and the server owns all mutations on its serial queue.
+/// Rolling, video-only HLS for AVPlayer, AirPlay video receivers and iOS 16 Safari (which has no
+/// working WebCodecs/MSE). Access stays scoped to the current session URL, and the server owns
+/// all mutations on its serial queue.
 final class CarPlayHLS {
     private static let targetDuration = 3
     enum Event { case none, ready, keyframeNeeded }
@@ -128,16 +129,24 @@ final class CarPlayHLS {
         let number: UInt64
         let duration: Double
         let data: Data
+        /// EXT-X-MAP generation: the initialization segment this segment decodes with.
+        let generation: Int
+        /// True when this segment starts a new generation, so the playlist carries an
+        /// EXT-X-DISCONTINUITY tag and a new EXT-X-MAP in front of it.
+        let discontinuity: Bool
     }
 
     let id: UUID
     private let baseURL: String
-    private var initialization: Data?
+    /// Initialization segment per generation. Keeping the older ones lets the published window
+    /// span a parameter-set change instead of dropping segments Safari may still be fetching.
+    private var initializations: [Int: Data] = [:]
     private var codecString: String?
     private var segments: [Segment] = []
     private var pending = Data()
     private var pendingFrames = 0
     private var pendingDuration: UInt64 = 0
+    private var pendingGeneration = 0
     private var sequence: UInt32 = 1
     private var segmentNumber: UInt64 = 0
     private var decodeTime: UInt64 = 0
@@ -145,6 +154,8 @@ final class CarPlayHLS {
     private var announced = false
     private var previousArrivalUs: UInt64?
     private var formatGeneration = 0
+    /// EXT-X-DISCONTINUITY tags that have slid out of the window (EXT-X-DISCONTINUITY-SEQUENCE).
+    private var removedDiscontinuities = 0
 
     init(id: UUID) {
         self.id = id
@@ -152,21 +163,31 @@ final class CarPlayHLS {
     }
 
     func append(sample: Data, keyframe: Bool, format: FragmentedMP4.Format, arrivalUs: UInt64) -> Event {
-        if initialization != format.initializationSegment {
-            if initialization != nil { formatGeneration += 1 }
+        if initializations[formatGeneration] != format.initializationSegment {
+            let previousCodec = codecString
+            if previousCodec != nil && previousCodec != format.codecString {
+                // Another codec cannot share a playlist with the old segments: publish a new one.
+                // The page sees the gap (master playlist 404) and reloads the stream.
+                segments.removeAll(); announced = false; removedDiscontinuities = 0
+            } else if previousCodec != nil {
+                // Same codec, new SPS/PPS (for example a resolution change). Keep the already
+                // published segments and mark the boundary with a discontinuity. Clearing them
+                // made the live playlist answer 404 and froze Safari on its last picture.
+                formatGeneration += 1
+            }
             discardPending()
-            initialization = format.initializationSegment
+            initializations[formatGeneration] = format.initializationSegment
             codecString = format.codecString
-            segments.removeAll()
-            announced = false
             previousArrivalUs = nil
         }
         if keyframe, pendingFrames > 0 {
             segments.append(Segment(number: segmentNumber,
-                duration: Double(pendingDuration) / Double(format.timescale), data: pending))
+                duration: Double(pendingDuration) / Double(format.timescale), data: pending,
+                generation: pendingGeneration,
+                discontinuity: segments.last.map { $0.generation != pendingGeneration } ?? false))
             segmentNumber += 1
             while segments.count > 12 || segments.reduce(0, { $0 + $1.data.count }) > 32 * 1024 * 1024 {
-                segments.removeFirst()
+                if segments.removeFirst().discontinuity { removedDiscontinuities += 1 }
             }
             pending = Data(); pendingFrames = 0; pendingDuration = 0
         }
@@ -182,6 +203,7 @@ final class CarPlayHLS {
             let fragment = FragmentedMP4.fragment(sequence: sequence, decodeTime: decodeTime,
                 duration: duration, accessUnit: sample, keyframe: keyframe)
             pending.append(fragment); pendingFrames += 1
+            if pendingFrames == 1 { pendingGeneration = formatGeneration }
             sequence &+= 1
             pendingDuration += UInt64(duration)
             decodeTime += UInt64(duration)
@@ -210,22 +232,33 @@ final class CarPlayHLS {
         let prefix = "/airplay/\(id.uuidString)/"
         guard path.hasPrefix(prefix) else { return nil }
         let tail = path.dropFirst(prefix.count)
-        if tail == "master.m3u8", let codecString, !segments.isEmpty {
+        // Like before, the master playlist only exists once a playable window is published, so a
+        // player never starts on a variant playlist that would answer 404.
+        if tail == "master.m3u8", announced, let codecString {
             let bandwidth = segments.map { Int(ceil(Double($0.data.count * 8) / $0.duration)) }.max() ?? 0
             let text = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-STREAM-INF:BANDWIDTH=\(max(20_000_000, bandwidth)),CODECS=\"\(codecString)\"\n\(baseURL)/index.m3u8\n"
             return ("application/vnd.apple.mpegurl", Data(text.utf8))
         }
         if tail == "index.m3u8", let first = segments.first {
             var text = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-TARGETDURATION:\(Self.targetDuration)\n"
-            text += "#EXT-X-MEDIA-SEQUENCE:\(first.number)\n#EXT-X-DISCONTINUITY-SEQUENCE:\(formatGeneration)\n"
-            text += "#EXT-X-MAP:URI=\"\(baseURL)/init-\(formatGeneration).mp4\"\n"
+            text += "#EXT-X-MEDIA-SEQUENCE:\(first.number)\n"
+            if removedDiscontinuities > 0 || segments.contains(where: \.discontinuity) {
+                text += "#EXT-X-DISCONTINUITY-SEQUENCE:\(removedDiscontinuities)\n"
+            }
+            var mapped: Int?
             for segment in segments {
+                if segment.discontinuity { text += "#EXT-X-DISCONTINUITY\n" }
+                if mapped != segment.generation {
+                    mapped = segment.generation
+                    text += "#EXT-X-MAP:URI=\"\(baseURL)/init-\(segment.generation).mp4\"\n"
+                }
                 text += String(format: "#EXTINF:%.3f,\n", locale: Locale(identifier: "en_US_POSIX"), segment.duration)
                 text += "\(baseURL)/\(segment.number).m4s\n"
             }
             return ("application/vnd.apple.mpegurl", Data(text.utf8))
         }
-        if tail == "init-\(formatGeneration).mp4", let initialization { return ("video/mp4", initialization) }
+        if tail.hasPrefix("init-"), tail.hasSuffix(".mp4"), let generation = Int(tail.dropFirst(5).dropLast(4)),
+           let initialization = initializations[generation] { return ("video/mp4", initialization) }
         if tail.hasSuffix(".m4s"), let number = UInt64(tail.dropLast(4)),
            let segment = segments.first(where: { $0.number == number }) {
             return ("video/iso.segment", segment.data)
