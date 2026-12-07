@@ -44,6 +44,9 @@ final class TestPatternVideoSource {
             }
             self.session = created
             VTSessionSetProperty(created, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+            // Use the broadly supported H.264 Baseline profile for the Safari 16.x diagnostic stream.
+            // This isolates decoder/profile compatibility from WebSocket delivery and frame pacing.
+            VTSessionSetProperty(created, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_Baseline_3_1)
             VTSessionSetProperty(created, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
             VTSessionSetProperty(created, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: NSNumber(value: self.fps))
             VTSessionSetProperty(created, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: 1_200_000))
@@ -60,7 +63,7 @@ final class TestPatternVideoSource {
             timer.setEventHandler { [weak self] in self?.encodeFrame() }
             self.timer = timer
             timer.resume()
-            AppLog.shared.append("iPhone H.264 测试视频源已启动：\(self.width)×\(self.height) @ \(self.fps) FPS")
+            AppLog.shared.append("iPhone H.264 Baseline 3.1 测试视频源已启动：\(self.width)×\(self.height) @ \(self.fps) FPS")
         }
     }
 
