@@ -590,18 +590,51 @@ function sendFingers(){
  for(const f of fingers.values())points.push({id:f.id,x:Math.max(0,Math.min(1,(f.cx-p.x0)/p.w)),y:Math.max(0,Math.min(1,(f.cy-p.y0)/p.h))});
  send({type:'touches',points});
 }
-touchLayer.addEventListener('pointerdown',e=>{
- if(fingers.size>=10)return;
- try{touchLayer.setPointerCapture(e.pointerId)}catch(_){}
- const f={id:nextFingerId,cx:e.clientX,cy:e.clientY,dot:null};nextFingerId=(nextFingerId+1)&255;
- if(showTouches){f.dot=document.createElement('div');f.dot.className='tp';document.body.appendChild(f.dot);moveDot(f)}
- fingers.set(e.pointerId,f);
- sendFingers();e.preventDefault();wake();
-});
 function moveDot(f){if(f.dot){f.dot.style.left=f.cx+'px';f.dot.style.top=f.cy+'px'}}
-touchLayer.addEventListener('pointermove',e=>{const f=fingers.get(e.pointerId);if(!f)return;f.cx=e.clientX;f.cy=e.clientY;moveDot(f);sendFingers()});
-function lift(e){const f=fingers.get(e.pointerId);if(!f)return;if(f.dot)f.dot.remove();fingers.delete(e.pointerId);sendFingers()}
-['pointerup','pointercancel','lostpointercapture'].forEach(n=>touchLayer.addEventListener(n,lift));
+function addFinger(key,x,y){
+ if(fingers.size>=10||fingers.has(key))return;
+ const f={id:nextFingerId,cx:x,cy:y,dot:null};nextFingerId=(nextFingerId+1)&255;
+ if(showTouches){f.dot=document.createElement('div');f.dot.className='tp';document.body.appendChild(f.dot);moveDot(f)}
+ fingers.set(key,f);
+}
+function updateFinger(key,x,y){
+ const f=fingers.get(key);if(!f)return;
+ f.cx=x;f.cy=y;moveDot(f);
+}
+function removeFinger(key){
+ const f=fingers.get(key);if(!f)return;
+ if(f.dot)f.dot.remove();fingers.delete(key);
+}
+// iOS Safari 16.x has inconsistent Pointer Events delivery for a full-screen
+// touch overlay. Use native Touch Events there; keep Pointer Events for desktop.
+if(/iPhone|iPad|iPod/.test(navigator.userAgent)){
+ touchLayer.addEventListener('touchstart',e=>{
+  for(const t of e.changedTouches)addFinger('t'+t.identifier,t.clientX,t.clientY);
+  sendFingers();e.preventDefault();wake();
+ },{passive:false});
+ touchLayer.addEventListener('touchmove',e=>{
+  for(const t of e.changedTouches)updateFinger('t'+t.identifier,t.clientX,t.clientY);
+  sendFingers();e.preventDefault();
+ },{passive:false});
+ const endTouches=e=>{
+  for(const t of e.changedTouches)removeFinger('t'+t.identifier);
+  sendFingers();e.preventDefault();
+ };
+ touchLayer.addEventListener('touchend',endTouches,{passive:false});
+ touchLayer.addEventListener('touchcancel',endTouches,{passive:false});
+}else{
+ touchLayer.addEventListener('pointerdown',e=>{
+  addFinger(e.pointerId,e.clientX,e.clientY);
+  try{touchLayer.setPointerCapture(e.pointerId)}catch(_){}
+  sendFingers();e.preventDefault();wake();
+ });
+ touchLayer.addEventListener('pointermove',e=>{
+  if(!fingers.has(e.pointerId))return;
+  updateFinger(e.pointerId,e.clientX,e.clientY);sendFingers();e.preventDefault();
+ });
+ const lift=e=>{if(!fingers.has(e.pointerId))return;removeFinger(e.pointerId);sendFingers()};
+ ['pointerup','pointercancel','lostpointercapture'].forEach(n=>touchLayer.addEventListener(n,lift));
+}
 touchLayer.addEventListener('contextmenu',e=>e.preventDefault());
 document.addEventListener('mousemove',wake);
 document.addEventListener('visibilitychange',()=>{
