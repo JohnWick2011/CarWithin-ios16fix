@@ -21,7 +21,7 @@ import Foundation
 enum BrowserReceiverPage {
     /// Sent with hello/format. An open page from an older app build reloads itself,
     /// because its in-page reconnect would otherwise keep running the old script.
-    static var version: String { "1.0.3-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
+    static var version: String { "1.0.4-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
     static var html: Data {
         if CarWithinLanguage.isEnglish,
            let url = Bundle.main.url(forResource: "Receiver.en", withExtension: "html"),
@@ -374,10 +374,15 @@ function armFirstFrameTimer(m){
 let decoder=null,wcConfig=null,wcWaiting=true,wcConfiguring=false,wcPending=[],ctx=null,wcDropped=0,framesDrawn=0,lastDrawAt=0,lastPacketAt=0;
 let drawMs=0,drawCount=0,maxQueue=0;
 // performance.now() of every chunk handed to the decoder and not yet output, oldest first.
-let submitted=[],wcGeneration=0;
+let submitted=[],wcGeneration=0,wcFallbacks=[],wcFallbackIndex=0,wcSampleFormat='avcc',wcNalLengthSize=4,wcFallbackBusy=false;
 function b64(s){return Uint8Array.from(atob(s),c=>c.charCodeAt(0))}
 function configureWC(m){
- const config={codec:m.codec,description:b64(m.description),hardwareAcceleration:'prefer-hardware',optimizeForLatency:true};
+ const description=b64(m.description);
+ const base={codec:m.codec,description,hardwareAcceleration:'prefer-hardware',optimizeForLatency:true};
+ wcNalLengthSize=description.length>4?(description[4]&3)+1:4;
+ wcFallbacks=[base,{...base,hardwareAcceleration:'no-preference',optimizeForLatency:false},{...base,hardwareAcceleration:'prefer-software',optimizeForLatency:false}];
+ if(m.name==='H.264')wcFallbacks.push({codec:m.codec,hardwareAcceleration:'no-preference'},{codec:m.codec,hardwareAcceleration:'prefer-software'});
+ wcFallbackIndex=0;wcSampleFormat='avcc';
  teardownWC();const generation=wcGeneration;wcConfiguring=true;armFirstFrameTimer(m);setStatus(`正在解码 ${m.name}…`);
  VideoDecoder.isConfigSupported(config).then(r=>{
   if(generation!==wcGeneration)return;
@@ -406,7 +411,7 @@ function startDecoder(){
    if(document.hidden){frame.close();wcDropped++;return}
    const t=performance.now();draw(frame);drawMs+=performance.now()-t;drawCount++;
   },
-  error(e){report('error','WebCodecs 解码错误：'+e.message);recoverWC()}
+  error(e){handleDecoderError(e)}
  });
  decoder.configure(wcConfig);wcWaiting=true;submitted=[];
 }
@@ -420,7 +425,7 @@ function onPacketWC(u){
  if(u.length<10)return;
  if(wcConfiguring){if(wcPending.length<180)wcPending.push(u);return}
  if(!decoder||decoder.state!=='configured')return;
- const key=u[0]===1,ts=packetTimestamp(u),data=u.subarray(9);
+ const key=u[0]===1,ts=packetTimestamp(u),raw=u.subarray(9),data=wcSampleFormat==='annexb'?avccToAnnexB(raw):raw;
  lastPacketAt=performance.now();
  // A hidden page shows nothing: skip decoding and resume at a keyframe when it is visible again.
  if(document.hidden){wcWaiting=true;wcDropped++;return}
@@ -433,6 +438,41 @@ function onPacketWC(u){
  if(!key&&(waited>P.lagMs||submitted.length>P.queue)){wcWaiting=true;wcDropped++;submitted=[];askKey('解码积压');hitch('解码积压');return}
  try{decoder.decode(new EncodedVideoChunk({type:key?'key':'delta',timestamp:ts,data}));submitted.push(performance.now());bytesIn+=data.byteLength}
  catch(e){report('error','提交解码失败：'+e.message);recoverWC()}
+}
+function avccToAnnexB(data){
+ const out=[];let offset=0;
+ while(offset+wcNalLengthSize<=data.length){
+  let size=0;for(let i=0;i<wcNalLengthSize;i++)size=size*256+data[offset+i];
+  offset+=wcNalLengthSize;if(size<=0||offset+size>data.length)return data;
+  out.push(new Uint8Array([0,0,0,1]),data.subarray(offset,offset+size));offset+=size;
+ }
+ if(offset!==data.length||!out.length)return data;
+ const result=new Uint8Array(out.reduce((n,p)=>n+p.length,0));let at=0;
+ for(const part of out){result.set(part,at);at+=part.length}return result;
+}
+function handleDecoderError(error){
+ if(wcFallbackBusy)return;
+ if(!shown&&wcFallbackIndex+1<wcFallbacks.length){
+  wcFallbackBusy=true;wcWaiting=true;submitted=[];
+  try{if(decoder&&decoder.state!=='closed')decoder.close()}catch(e){}
+  decoder=null;
+  const nextIndex=wcFallbackIndex+1,next=wcFallbacks[nextIndex];
+  VideoDecoder.isConfigSupported(next).then(result=>{
+   if(!result.supported)throw new Error('备用配置不受支持 '+nextIndex);
+   wcFallbackIndex=nextIndex;wcSampleFormat=next.description?'avcc':'annexb';wcConfig=result.config||next;
+   startDecoder();wcFallbackBusy=false;askKey('Safari 解码兼容配置');
+   report('info','WebCodecs 已切换兼容配置 '+(nextIndex+1)+'/'+wcFallbacks.length+'（'+(next.hardwareAcceleration||'默认硬件策略')+'，'+wcSampleFormat+'）');
+  }).catch(e=>{wcFallbackIndex=nextIndex;wcFallbackBusy=false;handleDecoderError(e)});
+  return;
+ }
+ if(!shown){
+  if(fmt&&tryMSE(fmt,'WebCodecs 兼容配置均解码失败'))return;
+  report('error','WebCodecs 所有兼容配置均失败：'+error.message);
+  setStatus('此 iPhone 浏览器无法解码当前 H.264 视频，请更新 iOS/Safari。','bad');
+  try{if(decoder&&decoder.state!=='closed')decoder.close()}catch(e){}
+  decoder=null;return;
+ }
+ report('error','WebCodecs 解码错误：'+error.message);recoverWC();
 }
 function recoverWC(){
  if(!wcConfig)return;
