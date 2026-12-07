@@ -50,6 +50,7 @@ final class VideoOutputServer {
         var webCodecs = false
         /// Older iOS Safari decoders are more reliable with Annex-B access units and in-band SPS/PPS.
         var webCodecsAnnexB = false
+        var nativeHLS = false
         var wantsAudio = false
         var usesAudioClock = false
         // Browser-side presentation telemetry; network delivery alone does not prove a frame rendered.
@@ -196,7 +197,7 @@ final class VideoOutputServer {
         stopOnQueue()
         self.browserAudio = browserAudio
         if let airPlayStreamID, let airPlayAddress {
-            hls = CarPlayHLS(id: airPlayStreamID, origin: "http://\(airPlayAddress):\(port)")
+            hls = CarPlayHLS(id: airPlayStreamID)
             // A static CarPlay screen may stop emitting frames. Requests must not depend
             // on append(), otherwise the live playlist can never advance again.
             let timer = DispatchSource.makeTimerSource(queue: queue)
@@ -344,6 +345,14 @@ final class VideoOutputServer {
             headers[String(line[..<colon]).lowercased()] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
         }
         client.buffer.removeAll(keepingCapacity: false)
+        if path == "/hls/start" {
+            let playlist = startBrowserHLSOnQueue()
+            let body = (try? JSONSerialization.data(withJSONObject: ["url": playlist])) ?? Data("{}".utf8)
+            sendHTTP(status: "200 OK", contentType: "application/json; charset=utf-8", body: body, to: client.connection) { [weak self, weak client] in
+                guard let self, let client else { return }; self.close(client, reason: nil)
+            }
+            return
+        }
         if path == "/test-pattern" {
             let enabled = URLComponents(string: rawTarget)?.queryItems?.first(where: { $0.name == "enabled" })?.value == "1"
             setTestPatternOnQueue(enabled)
@@ -452,7 +461,7 @@ final class VideoOutputServer {
             let lines = clients.values.filter { $0.mode != .request }.sorted { $0.browserOrder < $1.browserOrder }.map { viewer -> String in
                 let age = viewer.lastHeartbeatAt.map { String(format: "%.1f", Date().timeIntervalSince($0)) } ?? "-"
                 let still = viewer.presentedStillSince.map { String(format: "%.1f", Date().timeIntervalSince($0)) } ?? "-"
-                return "\(viewer.peer) \(viewer.mode) \(viewer.webCodecs ? "WebCodecs" : "MSE")"
+                return "\(viewer.peer) \(viewer.mode) \(viewer.nativeHLS ? "Native HLS" : (viewer.webCodecs ? "WebCodecs" : "MSE"))"
                     + " started=\(viewer.streamStarted) presented=\(viewer.presentedFrames) still=\(still)s"
                     + " heartbeats=\(viewer.heartbeats) heartbeatAge=\(age)s sent=\(viewer.sentFrames)"
                     + " pending=\(viewer.pendingBytes)B skipped=\(viewer.gaps)"
@@ -463,7 +472,7 @@ final class VideoOutputServer {
             }
             return
         }
-        if let hls {
+        if let hls, path.hasPrefix("/airplay/") {
             let resource = hls.resource(at: path)
             #if DEBUG
             logAirPlayRequest(from: client.peer, method: "GET", path: path, status: resource == nil ? 404 : 200)
@@ -575,17 +584,21 @@ final class VideoOutputServer {
             client.browserReady = true; client.waitingForIDR = true; client.streamStarted = false; client.skippingToIDR = false
             client.presentedFrames = -1; client.presentedStillSince = nil; client.freezeLoggedAt = nil
             client.lastHeartbeatAt = Date(); client.heartbeats = 0; client.sentFrames = 0
+            let nativeHLS = object["decoder"] as? String == "hls"
             let webCodecs = object["decoder"] as? String == "webcodecs"
             let annexB = webCodecs && object["annexB"] as? Bool == true
-            if webCodecs != client.webCodecs || annexB != client.webCodecsAnnexB || !client.streamStarted {
-                let mode = webCodecs ? (annexB ? CWL(" WebCodecs Annex-B 兼容") : CWL(" WebCodecs 低延迟")) : CWL(" MSE 兼容")
+            if webCodecs != client.webCodecs || annexB != client.webCodecsAnnexB || nativeHLS != client.nativeHLS || !client.streamStarted {
+                let mode = nativeHLS ? CWL(" Safari 原生 HLS") : (webCodecs ? (annexB ? CWL(" WebCodecs Annex-B 兼容") : CWL(" WebCodecs 低延迟")) : CWL(" MSE 兼容"))
                 onLog?(CWL("{1} 使用{2}解码", [String(describing: client.peer), String(describing: mode)]))
             }
             client.webCodecs = webCodecs
             client.webCodecsAnnexB = annexB
+            client.nativeHLS = nativeHLS
+            client.waitingForIDR = !nativeHLS
+            client.streamStarted = nativeHLS
             client.usesAudioClock = browserAudio && object["audioClock"] as? Bool == true
-            sendJSON(["type": "status", "text": CWL("已连接 CarWithin，正在等待关键帧")], to: client)
-            replayGOP(to: client)
+            sendJSON(["type": "status", "text": CWL(nativeHLS ? "已连接，正在启动 Safari 原生 HLS" : "已连接 CarWithin，正在等待关键帧")], to: client)
+            if !nativeHLS { replayGOP(to: client) }
         case "audio":
             client.wantsAudio = client.usesAudioClock && object["enabled"] as? Bool == true
         case "keyframe":
@@ -672,6 +685,22 @@ final class VideoOutputServer {
 
     // MARK: Video
 
+    private func startBrowserHLSOnQueue() -> String {
+        if hls == nil { hls = CarPlayHLS(id: UUID()) }
+        if hlsKeyframeTimer == nil {
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now() + 0.2, repeating: 1)
+            timer.setEventHandler { [weak self] in
+                guard let self, self.hls != nil else { return }
+                self.onKeyframeRequest?(CWL("Safari 原生 HLS 等待关键帧"))
+            }
+            timer.resume(); hlsKeyframeTimer = timer
+        }
+        guard let hls else { return "/" }
+        report(CWL("Safari 原生 HLS 已启动：{1}", [String(describing: hls.id.uuidString)]))
+        return "/airplay/\(hls.id.uuidString)/master.m3u8"
+    }
+
     private func setTestPatternOnQueue(_ enabled: Bool) {
         if enabled {
             guard testPatternSource == nil else { return }
@@ -739,7 +768,7 @@ final class VideoOutputServer {
 
     private func rearmWebSocketViewers(requestKeyframe: Bool, reason: String) {
         var hasActiveViewer = false
-        for client in clients.values where client.mode == .webSocket && client.streamStarted {
+        for client in clients.values where client.mode == .webSocket && client.streamStarted && !client.nativeHLS {
             client.waitingForIDR = true
             client.streamStarted = false
             client.skippingToIDR = false
@@ -828,6 +857,7 @@ final class VideoOutputServer {
                 send(annexB, to: client)
             }
         case .webSocket:
+            if client.nativeHLS { return }
             guard client.browserReady, let format, let decoderRecord else { return }
             if client.waitingForIDR {
                 guard keyframe else { return }
