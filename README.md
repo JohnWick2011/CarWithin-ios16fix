@@ -9,7 +9,7 @@
  [下载地址](https://github.com/JohnWick2011/CarWithin-ios16fix/releases)
 
 ## 1.7 更新
-修复之前版本调整CarPlay图标大小无效的问题。
+- 修复之前版本调整CarPlay图标大小无效的问题。
 
 ## 1.6 更新
 - 修复ios16.5无法使用的兼容性问题，如果首次连接失败，请尝试在连接过程中断开并重新连接wifi即可解决，以后无需再次进行此操作。
