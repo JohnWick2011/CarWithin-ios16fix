@@ -6,7 +6,8 @@ import VideoToolbox
 /// Decodes the CarPlay H.264 stream locally and re-encodes frames as JPEG for the browser
 /// receiver. iOS 16 Safari has neither working WebCodecs/MSE nor a low-latency HLS mode, but it
 /// draws JPEG frames straight onto a canvas, which brings interaction latency to a fraction of a
-/// second. The relay runs only while a JPEG viewer is connected and only for H.264 output.
+/// second at up to 30 frames per second. The relay runs only while a JPEG viewer is connected
+/// and only for H.264 output.
 ///
 /// The sample pipeline mirrors the proven local-display path (H264Surface): host-clock
 /// presentation timestamps and the kCMSampleAttachmentKey_DisplayImmediately attachment, which
@@ -25,6 +26,9 @@ final class JPEGRelay {
     private var waitingKeyframe = true
     /// True while the relay has no decodable reference and needs CarPlay to send an IDR.
     var isWaitingForKeyframe: Bool { waitingKeyframe }
+    /// Every access unit is decoded (later frames reference earlier ones); this bounds how many
+    /// of the decoded pictures are encoded and sent. 30 fps by default, ?fps= on the page lowers it.
+    private var sendIntervalNanos: UInt64 = 33_000_000
     private var lastSendAt: DispatchTime?
     private var ciContext: CIContext?
     private var decodeCount = 0
@@ -75,6 +79,12 @@ final class JPEGRelay {
         }
     }
 
+    /// Call on `queue`. Clamped to 5...30 frames per second.
+    func setFramesPerSecond(_ fps: Int) {
+        let clamped = max(5, min(30, fps))
+        sendIntervalNanos = UInt64(1_000_000_000 / clamped)
+    }
+
     func stop() {
         if let session = session { VTDecompressionSessionInvalidate(session) }
         session = nil
@@ -116,8 +126,8 @@ final class JPEGRelay {
 
     private func handle(pixelBuffer: CVPixelBuffer) {
         decodeCount += 1
-        // ~11 fps: every frame is still decoded (later ones reference earlier ones), but only
-        // one frame per interval is encoded and sent.
+        // Only one picture per send interval is encoded; the rest of the decoded frames are
+        // dropped here because they are only needed as references for later frames.
         let now = DispatchTime.now()
         if let last = lastStatsAt, now.uptimeNanoseconds - last.uptimeNanoseconds >= 5_000_000_000 {
             onLog?(CWL("JPEG 统计：解码 {1} 帧，发送 {2} 帧，异常 {3} 次",
@@ -126,7 +136,7 @@ final class JPEGRelay {
         } else if lastStatsAt == nil {
             lastStatsAt = now
         }
-        if let last = lastSendAt, now.uptimeNanoseconds - last.uptimeNanoseconds < 90_000_000 { return }
+        if let last = lastSendAt, now.uptimeNanoseconds - last.uptimeNanoseconds < sendIntervalNanos { return }
         lastSendAt = now
         let image = CIImage(cvPixelBuffer: pixelBuffer)
         let context: CIContext

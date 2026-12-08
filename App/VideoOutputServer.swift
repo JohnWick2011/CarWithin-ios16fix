@@ -140,6 +140,8 @@ final class VideoOutputServer {
     /// Local H.264 → JPEG pipeline for iOS 16 pages (no WebCodecs/MSE, HLS buffers seconds).
     private var jpegRelay: JPEGRelay?
     private var jpegRelayConfiguration: Data?
+    /// Frames per second the newest JPEG page asked for (page sends jpegFPS; default 30).
+    private var jpegFramesPerSecond = 30
     #if DEBUG
     private var airPlayRequestDiagnostics = Set<String>()
     #endif
@@ -627,6 +629,10 @@ final class VideoOutputServer {
             client.webCodecsAnnexB = annexB
             client.nativeHLS = nativeHLS
             client.jpegViewer = jpeg
+            if jpeg, let fps = (object["jpegFPS"] as? NSNumber)?.intValue {
+                jpegFramesPerSecond = max(5, min(30, fps))
+                jpegRelay?.setFramesPerSecond(jpegFramesPerSecond)
+            }
             client.waitingForIDR = !(nativeHLS || jpeg)
             client.streamStarted = nativeHLS || jpeg
             client.usesAudioClock = browserAudio && object["audioClock"] as? Bool == true
@@ -778,9 +784,10 @@ final class VideoOutputServer {
             }
         }
         relay.onLog = { [weak self] in self?.onLog?($0) }
+        relay.setFramesPerSecond(jpegFramesPerSecond)
         relay.configure(avcC: decoderRecord)
         jpegRelay = relay
-        report(CWL("JPEG 低延迟通道已创建（H.264 → JPEG，约 11 fps）"))
+        report(CWL("JPEG 低延迟通道已创建（H.264 → JPEG，最高 {1} fps）", [String(jpegFramesPerSecond)]))
     }
 
     /// True while the source is already delivering keyframes on its own.
@@ -1143,7 +1150,7 @@ final class VideoOutputServer {
         generation = UUID(); listener?.cancel(); listener = nil
         secureListener?.cancel(); secureListener = nil; securePort = nil
         httpsRoot = nil; hls = nil; browserAudio = false; airPlayHLS = false; httpPort = 0; hlsLastKeyframeAt = nil
-        jpegRelay?.stop(); jpegRelay = nil; jpegRelayConfiguration = nil
+        jpegRelay?.stop(); jpegRelay = nil; jpegRelayConfiguration = nil; jpegFramesPerSecond = 30
         #if DEBUG
         airPlayRequestDiagnostics.removeAll()
         #endif
