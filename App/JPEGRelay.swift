@@ -56,15 +56,15 @@ final class JPEGRelay {
     /// Call on `queue` with one length-prefixed access unit (AVCC layout, 4-byte lengths).
     func feed(sample: Data, keyframe: Bool) {
         if session == nil, let configuration { configure(avcC: configuration) }
-        guard let session, format != nil else { return }
+        guard let session, let format else { return }
         if keyframe { waitingKeyframe = false }
         guard !waitingKeyframe else { return }
         do {
-            try decode(sample)
+            try decode(sample, session: session, format: format)
         } catch {
             // A malfunctioned session keeps failing until it is rebuilt; rebuilding also covers
             // the case where CarPlay changed its encoder parameters underneath us.
-            if let session { VTDecompressionSessionInvalidate(session) }
+            if let session = session { VTDecompressionSessionInvalidate(session) }
             session = nil
             format = nil
             waitingKeyframe = true
@@ -74,7 +74,7 @@ final class JPEGRelay {
     }
 
     func stop() {
-        if let session { VTDecompressionSessionInvalidate(session) }
+        if let session = session { VTDecompressionSessionInvalidate(session) }
         session = nil
         format = nil
         configuration = nil
@@ -84,7 +84,7 @@ final class JPEGRelay {
         callbackBox.failure = nil
     }
 
-    private func decode(_ bytes: Data) throws {
+    private func decode(_ bytes: Data, session: VTDecompressionSession, format: CMVideoFormatDescription) throws {
         var block: CMBlockBuffer?
         var status = CMBlockBufferCreateWithMemoryBlock(allocator: kCFAllocatorDefault, memoryBlock: nil,
             blockLength: bytes.count, blockAllocator: kCFAllocatorDefault, customBlockSource: nil,
@@ -140,7 +140,7 @@ final class JPEGRelay {
     }
 
     private func decodeFailed() {
-        if let session { VTDecompressionSessionInvalidate(session) }
+        if let session = session { VTDecompressionSessionInvalidate(session) }
         session = nil
         format = nil
         waitingKeyframe = true
