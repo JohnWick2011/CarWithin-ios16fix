@@ -21,7 +21,7 @@ import Foundation
 enum BrowserReceiverPage {
     /// Sent with hello/format. An open page from an older app build reloads itself,
     /// because its in-page reconnect would otherwise keep running the old script.
-    static var version: String { "1.0.14-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
+    static var version: String { "1.0.15-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
     static var html: Data {
         if CarWithinLanguage.isEnglish,
            let url = Bundle.main.url(forResource: "Receiver.en", withExtension: "html"),
@@ -128,7 +128,13 @@ const iosMajor=()=>{const m=navigator.userAgent.match(/OS (\d+)_/);return m?pars
 const canNativeHLS=isIOSBrowser&&!!(video.canPlayType('application/vnd.apple.mpegurl')||video.canPlayType('application/x-mpegURL'));
 const forceNativeHLS=/[?&]hls=1(?:&|$)/.test(location.search);
 const forceWebCodecs=/[?&]wc=1(?:&|$)/.test(location.search);
-function wantsNativeHLS(){return canNativeHLS&&(forceNativeHLS||preference('sessionStorage','carwithin.hls')==='1'||(iosMajor()&&iosMajor()<=16&&!forceWebCodecs))}
+function wantsNativeHLS(){return canNativeHLS&&(forceNativeHLS||preference('sessionStorage','carwithin.hls')==='1')}
+// iOS 16 default: CarWithin decodes the stream and sends JPEG frames over this WebSocket; the
+// canvas shows them with a fraction of a second of latency. ?hls=1 uses native HLS instead,
+// ?wc=1 tries WebCodecs, ?jpeg=1 forces this mode everywhere.
+const forceJPEG=/[?&]jpeg=1(?:&|$)/.test(location.search);
+function wantsJPEG(){return isIOSBrowser&&(forceJPEG||(iosMajor()&&iosMajor()<=16&&!forceWebCodecs&&!forceNativeHLS&&preference('sessionStorage','carwithin.hls')!=='1'))}
+let jpegMode=false,jpegFrames=0,jpegCtx=null,jpegURL=null;
 function rememberNativeHLS(){preference('sessionStorage','carwithin.hls','1')}
 let recentForegroundInteraction=0;
 function noteForegroundInteraction(){recentForegroundInteraction=performance.now()+30000}
@@ -179,7 +185,7 @@ const mseAudioClock=new Map(),activeAudio=new Set(),audioSchedule=new Map();
 let audioContext=null,audioOffered=false,audioPackets=[],videoStamp=null,videoStampAt=0;
 let audioGestureTimer=0;
 function audioPlaying(){return audioOffered&&audioContext&&audioContext.state==='running'}
-function canStartAudio(){return audioOffered&&shown&&(useWebCodecs||!video.paused)&&!pageIsHidden()}
+function canStartAudio(){return audioOffered&&shown&&(useWebCodecs||jpegMode||!video.paused)&&!pageIsHidden()}
 let audioDropped=0;
 function requestAudio(){if(receiverReady)send({type:'audio',enabled:canStartAudio()&&audioPlaying()})}
 function clearAudio(){
@@ -309,6 +315,27 @@ function drainAudio(){
   state.last={stamp:packet.stamp,arrival:packet.arrival,end:at+duration/speed,duration};
  }
 }
+// ---------- JPEG fallback (iOS 16) ----------
+function onJPEGFrame(bytes){
+ bytesIn+=bytes.byteLength;lastPacketAt=performance.now();
+ const blob=new Blob([bytes],{type:'image/jpeg'});
+ if(typeof createImageBitmap==='function'){createImageBitmap(blob).then(b=>{drawJPEG(b);b.close()}).catch(()=>drawJPEGViaImage(blob))}
+ else drawJPEGViaImage(blob);
+}
+function drawJPEGViaImage(blob){
+ if(jpegURL)URL.revokeObjectURL(jpegURL);
+ jpegURL=URL.createObjectURL(blob);
+ const img=new Image();
+ img.onload=()=>drawJPEG(img);
+ img.src=jpegURL;
+}
+function drawJPEG(bitmap){
+ const w=bitmap.width,h=bitmap.height;
+ if(!w||!h)return;
+ if(view.width!==w||view.height!==h){view.width=w;view.height=h}
+ (jpegCtx||(jpegCtx=view.getContext('2d',{alpha:false}))).drawImage(bitmap,0,0);
+ jpegFrames++;lastDrawAt=performance.now();firstFrame();
+}
 function audioStats(){
  if(!audioPlaying())return [];
  const stats=[];
@@ -345,6 +372,7 @@ function boot(){
  // No WebCodecs and no MediaSource (iOS 16.0–16.3), or a decoder that already failed in this
  // tab: skip the low-latency attempt and connect straight into Safari's native HLS player.
  if(nativeHLS||wantsNativeHLS()){useWebCodecs=false;video.hidden=false;view.hidden=true;connect();return}
+ if(jpegMode||wantsJPEG()){jpegMode=true;useWebCodecs=false;video.hidden=true;view.hidden=false;connect();return}
  video.hidden=useWebCodecs;view.hidden=!useWebCodecs;
  if(typeof WebSocket!=='function'){setStatus('此浏览器缺少 WebSocket。请更新车机浏览器或 Android System WebView。','bad');return}
  if(!useWebCodecs&&!canMSE){setStatus('此浏览器不支持 MediaSource；iOS 16.5 等旧版 Safari 请直接使用 HTTPS 默认模式（不要加 ?mse=1）。','bad');return}
@@ -502,6 +530,11 @@ function connect(){
    if(video.paused)video.play().catch(()=>{});
    return
   }
+  if(jpegMode){
+   receiverReady=true;setStatus('已连接，正在接收 JPEG 低延迟画面');
+   send({type:'ready',decoder:'jpeg',viewer:viewerID,audioClock:!!AudioContextClass});sendDisplay();requestAudio();
+   return
+  }
   const ready=()=>{
    receiverReady=true;setStatus('已连接，正在等待画面');
    send({type:'ready',decoder:useWebCodecs?'webcodecs':'mse',annexB:useWebCodecs&&useAnnexBWebCodecs,viewer:viewerID,audioClock:!!AudioContextClass});sendDisplay();requestAudio()
@@ -509,7 +542,7 @@ function connect(){
   if(useWebCodecs){ready();return}
   setStatus('已连接，正在启动播放器…');bootMSE(ready)
  };
- ws.onmessage=e=>{if(typeof e.data==='string')onText(JSON.parse(e.data));else{const u=new Uint8Array(e.data);if(u[0]===3){onAudioPacket(u);return}if(nativeHLS)return;received++;useWebCodecs?onPacketWC(u):onBinaryMSE(u)}};
+ ws.onmessage=e=>{if(typeof e.data==='string')onText(JSON.parse(e.data));else{const u=new Uint8Array(e.data);if(u[0]===3){onAudioPacket(u);return}if(u[0]===6){onJPEGFrame(u.subarray(1));return}if(nativeHLS||jpegMode)return;received++;useWebCodecs?onPacketWC(u):onBinaryMSE(u)}};
  ws.onclose=e=>restart(`连接已断开（WebSocket ${e.code}${e.reason?'：'+e.reason:''}）`,false);ws.onerror=()=>{};
 }
 function onText(m){
@@ -525,6 +558,8 @@ function onText(m){
   if(!canWebCodecs&&location.protocol==='http:'&&m.securePort>0){fastLink.href='/https-setup';fastLink.hidden=false}
   return}
  if(m.type==='fallback'){
+ // CarPlay outputs H.265 (or the server lacks JPEG support): fall back to native HLS.
+ if(jpegMode){jpegMode=false;rememberNativeHLS();teardown();boot();return}
  // CarWithin keeps sending access units while this page presents nothing: the decoder is
  // wedged without reporting an error. Only Safari has the native HLS escape hatch.
  if(isIOSBrowser&&canNativeHLS&&!nativeHLS)startNativeHLS(m.reason||'接收端检测到画面未更新');
@@ -547,6 +582,7 @@ function firstFrame(){
  if(shown)return;shown=true;attempt=0;hold.hidden=true;clearTimeout(firstFrameTimer);
  if(fmt)setStatus(`CarPlay ${fmt.width}×${fmt.height} · ${fmt.fps} · ${fmt.name} · ${connectionProtocol}`,'ok');
  else if(nativeHLS)setStatus(`CarPlay · Safari 原生 HLS · ${connectionProtocol}`,'ok');
+ else if(jpegMode)setStatus(`CarPlay · JPEG 低延迟 · ${connectionProtocol}`,'ok');
  wake();
  if(useWebCodecs)ensureAudioPlayback();
 }
@@ -854,6 +890,7 @@ function hookVideoFrames(){
  video.requestVideoFrameCallback(onFrame);
 }
 function presentedFrames(){
+ if(jpegMode)return jpegFrames;
  if(useWebCodecs)return framesDrawn;
  hookVideoFrames();
  if(hookedVideoFrames)return presentedCallbacks;
@@ -908,7 +945,10 @@ setInterval(()=>{
  const t=performance.now(),dt=(t-lastStatsAt)/1000;lastStatsAt=t;
  if(statsEl.hidden&&!debug){bytesIn=0;latencies=[];return}
  let lines;
- if(useWebCodecs){
+ if(jpegMode){
+  lines=[`${connectionProtocol} · JPEG 低延迟 · ${perfMode}`,`显示 ${((jpegFrames-lastDrawn)/dt).toFixed(0)} fps · 累计 ${jpegFrames} 帧`];
+  lastDrawn=jpegFrames;
+ }else if(useWebCodecs){
   const sorted=latencies.slice().sort((a,b)=>a-b),p=q=>sorted.length?sorted[Math.min(sorted.length-1,Math.floor(q*sorted.length))].toFixed(0):'-';
   lines=[`${connectionProtocol} · ${fmt?fmt.name+' '+fmt.codec:'-'} · 性能 ${perfMode}`,`显示 ${((framesDrawn-lastDrawn)/dt).toFixed(0)} fps · 跳过 ${wcDropped} · 解码队列最大 ${maxQueue} · 卡顿 ${hitches.length}/30s`,
    `画面延迟 中位 ${p(0.5)} ms · P95 ${p(0.95)} ms · 绘制 ${drawCount?(drawMs/drawCount).toFixed(1):'-'} ms · RTT ${bestRtt<Infinity?(bestRtt/1000).toFixed(0):'-'} ms`,`码率 ${(bytesIn*8/dt/1e6).toFixed(1)} Mbps`];

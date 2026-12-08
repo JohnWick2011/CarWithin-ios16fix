@@ -189,7 +189,7 @@ final class CarPlayHLS {
                 generation: pendingGeneration,
                 discontinuity: segments.last.map { $0.generation != pendingGeneration } ?? false))
             segmentNumber += 1
-            while segments.count > 12 || segments.reduce(0, { $0 + $1.data.count }) > 32 * 1024 * 1024 {
+            while segments.count > 6 || segments.reduce(0, { $0 + $1.data.count }) > 32 * 1024 * 1024 {
                 if segments.removeFirst().discontinuity { removedDiscontinuities += 1 }
             }
             pending = Data(); pendingFrames = 0; pendingDuration = 0

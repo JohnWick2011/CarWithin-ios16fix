@@ -51,6 +51,8 @@ final class VideoOutputServer {
         /// Older iOS Safari decoders are more reliable with Annex-B access units and in-band SPS/PPS.
         var webCodecsAnnexB = false
         var nativeHLS = false
+        /// iOS 16 page drawing server-side JPEG frames on a canvas (low latency, no HLS buffer).
+        var jpegViewer = false
         var wantsAudio = false
         var usesAudioClock = false
         // Browser-side presentation telemetry; network delivery alone does not prove a frame rendered.
@@ -135,6 +137,9 @@ final class VideoOutputServer {
     /// When the last random-access picture arrived, so the HLS segment timers do not flood the
     /// CarPlay event channel with forceKeyFrame while keyframes are already flowing.
     private var hlsLastKeyframeAt: DispatchTime?
+    /// Local H.264 → JPEG pipeline for iOS 16 pages (no WebCodecs/MSE, HLS buffers seconds).
+    private var jpegRelay: JPEGRelay?
+    private var jpegRelayConfiguration: Data?
     #if DEBUG
     private var airPlayRequestDiagnostics = Set<String>()
     #endif
@@ -611,20 +616,27 @@ final class VideoOutputServer {
             client.presentedFrames = -1; client.presentedStillSince = nil; client.freezeLoggedAt = nil
             client.lastHeartbeatAt = Date(); client.heartbeats = 0; client.sentFrames = 0
             let nativeHLS = object["decoder"] as? String == "hls"
+            let jpeg = object["decoder"] as? String == "jpeg"
             let webCodecs = object["decoder"] as? String == "webcodecs"
             let annexB = webCodecs && object["annexB"] as? Bool == true
-            if webCodecs != client.webCodecs || annexB != client.webCodecsAnnexB || nativeHLS != client.nativeHLS || !client.streamStarted {
-                let mode = nativeHLS ? CWL(" Safari 原生 HLS") : (webCodecs ? (annexB ? CWL(" WebCodecs Annex-B 兼容") : CWL(" WebCodecs 低延迟")) : CWL(" MSE 兼容"))
+            if webCodecs != client.webCodecs || annexB != client.webCodecsAnnexB || nativeHLS != client.nativeHLS || jpeg != client.jpegViewer || !client.streamStarted {
+                let mode = nativeHLS ? CWL(" Safari 原生 HLS") : (jpeg ? CWL(" JPEG 低延迟") : (webCodecs ? (annexB ? CWL(" WebCodecs Annex-B 兼容") : CWL(" WebCodecs 低延迟")) : CWL(" MSE 兼容")))
                 onLog?(CWL("{1} 使用{2}解码", [String(describing: client.peer), String(describing: mode)]))
             }
             client.webCodecs = webCodecs
             client.webCodecsAnnexB = annexB
             client.nativeHLS = nativeHLS
-            client.waitingForIDR = !nativeHLS
-            client.streamStarted = nativeHLS
+            client.jpegViewer = jpeg
+            client.waitingForIDR = !(nativeHLS || jpeg)
+            client.streamStarted = nativeHLS || jpeg
             client.usesAudioClock = browserAudio && object["audioClock"] as? Bool == true
-            sendJSON(["type": "status", "text": CWL(nativeHLS ? "已连接，正在启动 Safari 原生 HLS" : "已连接 CarWithin，正在等待关键帧")], to: client)
-            if !nativeHLS { replayGOP(to: client) }
+            sendJSON(["type": "status", "text": CWL(jpeg ? "已连接，正在接收 JPEG 低延迟画面"
+                : (nativeHLS ? "已连接，正在启动 Safari 原生 HLS" : "已连接 CarWithin，正在等待关键帧"))], to: client)
+            if !(nativeHLS || jpeg) { replayGOP(to: client) }
+            if jpeg, parameters.codec != .h264 {
+                onLog?(CWL("{1} JPEG 模式需要 H.264 输出，当前 {2}", [String(describing: client.peer), String(describing: parameters.codec.displayName)]))
+                sendJSON(["type": "fallback", "reason": CWL("JPEG 模式需要 H.264 输出")], to: client)
+            }
         case "audio":
             client.wantsAudio = client.usesAudioClock && object["enabled"] as? Bool == true
         case "keyframe":
@@ -750,10 +762,37 @@ final class VideoOutputServer {
         return "/airplay/\(hls.id.uuidString)/master.m3u8"
     }
 
+    private var hasJPEGViewer: Bool {
+        clients.values.contains { $0.mode == .webSocket && $0.jpegViewer && $0.browserReady }
+    }
+
+    private func ensureJPEGRelay(decoderRecord: Data) {
+        if jpegRelay != nil, jpegRelayConfiguration == decoderRecord { return }
+        jpegRelayConfiguration = decoderRecord
+        let relay = jpegRelay ?? JPEGRelay(queue: queue) { [weak self] jpeg in
+            guard let self else { return }
+            let packet = Data([BrowserPacket.jpeg.rawValue]) + jpeg
+            for client in self.clients.values where client.mode == .webSocket && client.jpegViewer
+                && client.pendingBytes < self.skipPendingBytes / 4 {
+                self.sendWebSocket(packet, opcode: 2, to: client)
+            }
+        }
+        relay.onLog = { [weak self] in self?.onLog?($0) }
+        relay.configure(avcC: decoderRecord)
+        jpegRelay = relay
+    }
+
     /// True while the source is already delivering keyframes on its own.
     private var hlsKeyframeRecent: Bool {
         guard let last = hlsLastKeyframeAt else { return false }
         return DispatchTime.now().uptimeNanoseconds - last.uptimeNanoseconds < 900_000_000
+    }
+
+    private func releaseJPEGRelayIfUnused() {
+        guard !hasJPEGViewer, let relay = jpegRelay else { return }
+        relay.stop()
+        jpegRelay = nil; jpegRelayConfiguration = nil
+        report(CWL("JPEG 低延迟通道已停止（没有接收页面）"))
     }
 
     private var hasNativeHLSViewer: Bool {
@@ -824,6 +863,10 @@ final class VideoOutputServer {
         do { sample = try AnnexB.lengthPrefixed(picture) }
         catch { onLog?(CWL("视频帧转换失败：{1}", [String(describing: error.localizedDescription)])); return }
         let annexB = picture.reduce(into: Data()) { $0.append(contentsOf: [0, 0, 0, 1]); $0.append($1) }
+        if hasJPEGViewer, parameters.codec == .h264, parameters.isComplete, let decoderRecord {
+            ensureJPEGRelay(decoderRecord: decoderRecord)
+            jpegRelay?.feed(sample: sample, keyframe: keyframe)
+        }
         if let hls, let format {
             let event = hls.append(sample: sample, keyframe: keyframe, format: format, arrivalUs: Self.nowUs())
             if event == .ready { onAirPlayReady?(hls.id) }
@@ -840,7 +883,7 @@ final class VideoOutputServer {
 
     private func rearmWebSocketViewers(requestKeyframe: Bool, reason: String) {
         var hasActiveViewer = false
-        for client in clients.values where client.mode == .webSocket && client.streamStarted && !client.nativeHLS {
+        for client in clients.values where client.mode == .webSocket && client.streamStarted && !client.nativeHLS && !client.jpegViewer {
             client.waitingForIDR = true
             client.streamStarted = false
             client.skippingToIDR = false
@@ -893,7 +936,7 @@ final class VideoOutputServer {
     /// 2 = initialization segment, 1 = keyframe fragment, 0 = dependent fragment.
     /// WebCodecs viewers get the same first byte, then 8 bytes big-endian arrival time (µs),
     /// then the length-prefixed (AVCC/HVCC) sample.
-    private enum BrowserPacket: UInt8 { case delta = 0, keyframe = 1, initialization = 2, audio = 3, timedDelta = 4, timedKeyframe = 5 }
+    private enum BrowserPacket: UInt8 { case delta = 0, keyframe = 1, initialization = 2, audio = 3, timedDelta = 4, timedKeyframe = 5, jpeg = 6 }
 
     private static func appendTimestamp(_ timestamp: UInt64, to data: inout Data) {
         withUnsafeBytes(of: timestamp.bigEndian) { data.append(contentsOf: $0) }
@@ -929,7 +972,7 @@ final class VideoOutputServer {
                 send(annexB, to: client)
             }
         case .webSocket:
-            if client.nativeHLS { return }
+            if client.nativeHLS || client.jpegViewer { return }
             guard client.browserReady, let format, let decoderRecord else { return }
             if client.waitingForIDR {
                 guard keyframe else { return }
@@ -1070,6 +1113,10 @@ final class VideoOutputServer {
             // Give a reloading page time to come back before tearing its playlist down.
             queue.asyncAfter(deadline: .now() + 4) { [weak self] in self?.releaseBrowserHLSIfUnused() }
         }
+        if client.jpegViewer {
+            // The decoder and JPEG encoder only run while a page actually wants them.
+            queue.asyncAfter(deadline: .now() + 3) { [weak self] in self?.releaseJPEGRelayIfUnused() }
+        }
         if client.touching { onTouches?(client.id.uuidString, []); client.touching = false }
         if let reason { report(reason) }
         else if client.mode != .request { report(CWL("{1} 已断开（剩余 {2} 台）", [String(describing: client.peer), String(describing: viewerCount)])) }
@@ -1090,6 +1137,7 @@ final class VideoOutputServer {
         generation = UUID(); listener?.cancel(); listener = nil
         secureListener?.cancel(); secureListener = nil; securePort = nil
         httpsRoot = nil; hls = nil; browserAudio = false; airPlayHLS = false; httpPort = 0; hlsLastKeyframeAt = nil
+        jpegRelay?.stop(); jpegRelay = nil; jpegRelayConfiguration = nil
         #if DEBUG
         airPlayRequestDiagnostics.removeAll()
         #endif
