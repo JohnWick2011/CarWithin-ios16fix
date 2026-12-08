@@ -101,12 +101,15 @@ final class TailingH264Decoder {
             )
         }
 
-        var infoFlags: VTDecodeInfoFlags = [._EnableAsynchronousDecompression]
-        if realtime { infoFlags.insert(._1xRealTimePlayback) }
+        // Decode flags belong to VTDecodeFrameFlags (the `flags:` argument); VTDecodeInfoFlags
+        // is the output-only structure that reports dropped or damaged frames.
+        var frameFlags: VTDecodeFrameFlags = [._EnableAsynchronousDecompression]
+        if realtime { frameFlags.insert(._1xRealTimePlayback) }
+        var infoFlags = VTDecodeInfoFlags()
         let decodeStatus = VTDecompressionSessionDecodeFrame(
             session,
             sampleBuffer: sampleBuffer,
-            flags: [._EnableAsynchronousDecompression, ._1xRealTimePlayback],
+            flags: frameFlags,
             frameRefcon: nil,
             infoFlagsOut: &infoFlags
         )
