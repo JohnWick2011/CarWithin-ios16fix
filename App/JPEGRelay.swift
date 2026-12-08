@@ -6,8 +6,12 @@ import VideoToolbox
 /// Decodes the CarPlay H.264 stream locally and re-encodes frames as JPEG for the browser
 /// receiver. iOS 16 Safari has neither working WebCodecs/MSE nor a low-latency HLS mode, but it
 /// draws JPEG frames straight onto a canvas, which brings interaction latency to a fraction of a
-/// second. The relay runs only while a JPEG viewer is connected and only for H.264 output; every
-/// access unit still has to be decoded, but only ~11 frames per second are sent.
+/// second. The relay runs only while a JPEG viewer is connected and only for H.264 output.
+///
+/// The sample pipeline mirrors the proven local-display path (H264Surface): host-clock
+/// presentation timestamps and the kCMSampleAttachmentKey_DisplayImmediately attachment, which
+/// disables VideoToolbox's reordering buffer. Without that attachment the decoder held output
+/// frames and finally returned kVTVideoDecoderMalfunctionErr on this stream.
 final class JPEGRelay {
     var onLog: ((String) -> Void)?
 
@@ -15,18 +19,18 @@ final class JPEGRelay {
     /// Runs on `queue` with one JPEG payload (no wire header; the server adds it).
     private let send: (Data) -> Void
 
-    private var decoder: TailingH264Decoder?
+    private var session: VTDecompressionSession?
+    private var format: CMVideoFormatDescription?
     private var configuration: Data?
     private var waitingKeyframe = true
     private var lastSendAt: DispatchTime?
     private var ciContext: CIContext?
-    private var failureLogged = false
-    private var imageFailureLogged = false
     private var decodeCount = 0
     private var sendCount = 0
     private var malfunctions = 0
     private var frameIndex: Int64 = 0
     private var lastStatsAt: DispatchTime?
+    private let callbackBox = JPEGRelayCallbackBox()
 
     init(queue: DispatchQueue, send: @escaping (Data) -> Void) {
         self.queue = queue
@@ -37,42 +41,32 @@ final class JPEGRelay {
 
     /// (Re)creates the decoder whenever the stream's avcC record changes. Call on `queue`.
     func configure(avcC: Data) {
-        if configuration == avcC, decoder != nil { return }
+        if configuration == avcC, session != nil { return }
         stop()
         configuration = avcC
         waitingKeyframe = true
-        decodeCount = 0; sendCount = 0; malfunctions = 0; frameIndex = 0
-        failureLogged = false; imageFailureLogged = false
-        lastStatsAt = nil; lastSendAt = nil
         do {
-            decoder = try TailingH264Decoder(configuration: avcC, realtime: false, output: { [weak self] pixelBuffer in
-                guard let self else { return }
-                self.queue.async { self.handle(pixelBuffer: pixelBuffer) }
-            }, failure: { [weak self] _ in
-                guard let self else { return }
-                self.queue.async { self.decodeFailed() }
-            })
+            session = try Self.makeSession(avcC: avcC, callbackBox: callbackBox)
         } catch {
-            decoder = nil
+            session = nil
             onLog?(CWL("JPEG 模式无法创建解码器：{1}", [String(describing: error.localizedDescription)]))
         }
     }
 
     /// Call on `queue` with one length-prefixed access unit (AVCC layout, 4-byte lengths).
     func feed(sample: Data, keyframe: Bool) {
-        guard decoder != nil else { return }
+        if session == nil, let configuration { configure(avcC: configuration) }
+        guard let session, format != nil else { return }
         if keyframe { waitingKeyframe = false }
         guard !waitingKeyframe else { return }
-        // A small, strictly increasing timestamp: the JPEG relay decodes without the realtime
-        // pacing flag, so the actual wall-clock value does not matter.
-        frameIndex += 1
         do {
-            try decoder?.decode(sample, presentationTimeMicroseconds: frameIndex, isKeyframe: keyframe)
+            try decode(sample)
         } catch {
-            // A failed session (kVTVideoDecoderMalfunctionErr) keeps failing until it is rebuilt;
-            // rebuilding also covers the case where CarPlay changed its encoder parameters.
-            decoder?.invalidate()
-            decoder = nil
+            // A malfunctioned session keeps failing until it is rebuilt; rebuilding also covers
+            // the case where CarPlay changed its encoder parameters underneath us.
+            session?.invalidate()
+            session = nil
+            format = nil
             waitingKeyframe = true
             malfunctions += 1
             onLog?(CWL("JPEG 模式解码中断（{1}），已重建解码器", [String(describing: error.localizedDescription)]))
@@ -80,20 +74,42 @@ final class JPEGRelay {
     }
 
     func stop() {
-        decoder?.invalidate()
-        decoder = nil
+        session?.invalidate()
+        session = nil
+        format = nil
         configuration = nil
         ciContext = nil
         lastSendAt = nil
-        frameIndex = 0
+        callbackBox.output = nil
+        callbackBox.failure = nil
     }
 
-    private func decodeFailed() {
-        decoder?.invalidate()
-        decoder = nil
-        waitingKeyframe = true
-        malfunctions += 1
-        onLog?(CWL("JPEG 模式解码器异常，已重建，等待下一个关键帧"))
+    private func decode(_ bytes: Data) throws {
+        var block: CMBlockBuffer?
+        var status = CMBlockBufferCreateWithMemoryBlock(allocator: kCFAllocatorDefault, memoryBlock: nil,
+            blockLength: bytes.count, blockAllocator: kCFAllocatorDefault, customBlockSource: nil,
+            offsetToData: 0, dataLength: bytes.count, flags: 0, blockBufferOut: &block)
+        guard status == noErr, let block else { throw JPEGRelayError.block(status) }
+        status = bytes.withUnsafeBytes { CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: block,
+            offsetIntoDestination: 0, dataLength: bytes.count) }
+        guard status == noErr else { throw JPEGRelayError.block(status) }
+        var timing = CMSampleTimingInfo(duration: .invalid,
+            presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()), decodeTimeStamp: .invalid)
+        var sample: CMSampleBuffer?
+        var size = bytes.count
+        status = CMSampleBufferCreateReady(allocator: kCFAllocatorDefault, dataBuffer: block,
+            formatDescription: format, sampleCount: 1, sampleTimingEntryCount: 1,
+            sampleTimingArray: &timing, sampleSizeEntryCount: 1, sampleSizeArray: &size,
+            sampleBufferOut: &sample)
+        guard status == noErr, let sample else { throw JPEGRelayError.sample(status) }
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true)
+            as? [NSMutableDictionary] {
+            attachments.first?[kCMSampleAttachmentKey_DisplayImmediately] = true
+        }
+        var infoFlags = VTDecodeInfoFlags()
+        let decodeStatus = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample,
+            flags: [._EnableAsynchronousDecompression], frameRefcon: nil, infoFlagsOut: &infoFlags)
+        guard decodeStatus == noErr else { throw JPEGRelayError.decode(decodeStatus) }
     }
 
     private func handle(pixelBuffer: CVPixelBuffer) {
@@ -113,13 +129,7 @@ final class JPEGRelay {
         let image = CIImage(cvPixelBuffer: pixelBuffer)
         let context: CIContext
         if let ciContext { context = ciContext } else { context = CIContext(options: [.useSoftwareRenderer: false]); ciContext = context }
-        guard let cgImage = context.createCGImage(image, from: image.extent) else {
-            if !imageFailureLogged {
-                imageFailureLogged = true
-                onLog?(CWL("JPEG 模式无法从解码帧生成图片"))
-            }
-            return
-        }
+        guard let cgImage = context.createCGImage(image, from: image.extent) else { return }
         let jpeg = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(jpeg, "public.jpeg" as CFString, 1, nil) else { return }
         CGImageDestinationAddImage(destination, cgImage, [kCGImageDestinationLossyCompressionQuality: 0.55] as CFDictionary)
@@ -127,5 +137,132 @@ final class JPEGRelay {
         sendCount += 1
         if sendCount == 1 { onLog?(CWL("JPEG 首帧已发送（{1} KB）", [String((jpeg.length + 999) / 1000)])) }
         send(jpeg as Data)
+    }
+
+    private func decodeFailed() {
+        session?.invalidate()
+        session = nil
+        format = nil
+        waitingKeyframe = true
+        malfunctions += 1
+        onLog?(CWL("JPEG 模式解码器异常，已重建，等待下一个关键帧"))
+    }
+
+    private func makeSession(avcC: Data) throws -> VTDecompressionSession {
+        callbackBox.output = { [weak self] pixelBuffer in
+            guard let self else { return }
+            self.queue.async { self.handle(pixelBuffer: pixelBuffer) }
+        }
+        callbackBox.failure = { [weak self] _ in
+            guard let self else { return }
+            self.queue.async { self.decodeFailed() }
+        }
+        let parsed = try JPEGRelayAVCConfigurationRecord(data: avcC)
+        let retainedSets = parsed.parameterSets.map { $0 as NSData }
+        var pointers = retainedSets.map { $0.bytes.assumingMemoryBound(to: UInt8.self) }
+        var sizes = retainedSets.map(\.length)
+        var description: CMVideoFormatDescription?
+        let formatStatus = CMVideoFormatDescriptionCreateFromH264ParameterSets(
+            allocator: kCFAllocatorDefault,
+            parameterSetCount: pointers.count,
+            parameterSetPointers: &pointers,
+            parameterSetSizes: &sizes,
+            nalUnitHeaderLength: Int32(parsed.nalUnitHeaderLength),
+            formatDescriptionOut: &description)
+        guard formatStatus == noErr, let description else { throw JPEGRelayError.format(formatStatus) }
+        format = description
+
+        let attributes: [CFString: Any] = [
+            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+            kCVPixelBufferMetalCompatibilityKey: true
+        ]
+        var record = VTDecompressionOutputCallbackRecord(
+            decompressionOutputCallback: jpegRelayDecompressionCallback,
+            decompressionOutputRefCon: Unmanaged.passUnretained(callbackBox).toOpaque())
+        var session: VTDecompressionSession?
+        let sessionStatus = VTDecompressionSessionCreate(
+            allocator: kCFAllocatorDefault,
+            formatDescription: description,
+            decoderSpecification: nil,
+            imageBufferAttributes: attributes as CFDictionary,
+            outputCallback: &record,
+            decompressionSessionOut: &session)
+        guard sessionStatus == noErr, let session else { throw JPEGRelayError.create(sessionStatus) }
+        _ = VTSessionSetProperty(session, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+        return session
+    }
+}
+
+private let jpegRelayDecompressionCallback: VTDecompressionOutputCallback = { reference, _, status, _, imageBuffer, _, _ in
+    guard let reference else { return }
+    let box = Unmanaged<JPEGRelayCallbackBox>.fromOpaque(reference).takeUnretainedValue()
+    guard status == noErr, let imageBuffer else {
+        box.failure?(JPEGRelayError.decode(status))
+        return
+    }
+    box.output?(imageBuffer)
+}
+
+private final class JPEGRelayCallbackBox {
+    var output: ((CVPixelBuffer) -> Void)?
+    var failure: ((Error) -> Void)?
+}
+
+private struct JPEGRelayAVCConfigurationRecord {
+    let nalUnitHeaderLength: Int
+    let parameterSets: [Data]
+
+    init(data: Data) throws {
+        let bytes = [UInt8](data)
+        guard bytes.count >= 7, bytes[0] == 1 else { throw JPEGRelayError.invalidConfiguration }
+        nalUnitHeaderLength = Int(bytes[4] & 0x03) + 1
+        var index = 5
+        let spsCount = Int(bytes[index] & 0x1f)
+        index += 1
+        var sets: [Data] = []
+        for _ in 0..<spsCount {
+            sets.append(try Self.readParameterSet(bytes, index: &index))
+        }
+        guard index < bytes.count else { throw JPEGRelayError.invalidConfiguration }
+        let ppsCount = Int(bytes[index])
+        index += 1
+        for _ in 0..<ppsCount {
+            sets.append(try Self.readParameterSet(bytes, index: &index))
+        }
+        guard spsCount > 0, ppsCount > 0 else { throw JPEGRelayError.missingParameterSets }
+        parameterSets = sets
+    }
+
+    private static func readParameterSet(_ bytes: [UInt8], index: inout Int) throws -> Data {
+        guard index + 2 <= bytes.count else { throw JPEGRelayError.invalidConfiguration }
+        let count = Int(bytes[index]) << 8 | Int(bytes[index + 1])
+        index += 2
+        guard count > 0, index + count <= bytes.count else { throw JPEGRelayError.invalidConfiguration }
+        let result = Data(bytes[index..<(index + count)])
+        index += count
+        return result
+    }
+}
+
+private enum JPEGRelayError: LocalizedError {
+    case invalidConfiguration
+    case missingParameterSets
+    case format(OSStatus)
+    case create(OSStatus)
+    case block(OSStatus)
+    case sample(OSStatus)
+    case decode(OSStatus)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidConfiguration: CWL("JPEG 模式的 avcC 配置无效")
+        case .missingParameterSets: CWL("JPEG 模式的 avcC 缺少 SPS/PPS")
+        case .format(let code): CWL("JPEG 模式创建解码格式失败（{1}）", [String(describing: code)])
+        case .create(let code): CWL("JPEG 模式创建 VideoToolbox 解码器失败（{1}）", [String(describing: code)])
+        case .block(let code): CWL("JPEG 模式创建视频缓冲区失败（{1}）", [String(describing: code)])
+        case .sample(let code): CWL("JPEG 模式创建视频样本失败（{1}）", [String(describing: code)])
+        case .decode(let code): CWL("VideoToolbox 解码失败（{1}）", [String(code)])
+        }
     }
 }
