@@ -23,6 +23,8 @@ final class JPEGRelay {
     private var format: CMVideoFormatDescription?
     private var configuration: Data?
     private var waitingKeyframe = true
+    /// True while the relay has no decodable reference and needs CarPlay to send an IDR.
+    var isWaitingForKeyframe: Bool { waitingKeyframe }
     private var lastSendAt: DispatchTime?
     private var ciContext: CIContext?
     private var decodeCount = 0
@@ -172,11 +174,19 @@ final class JPEGRelay {
         guard formatStatus == noErr, let description else { throw JPEGRelayError.format(formatStatus) }
         format = description
 
+        // The decoder's native output format: no extra colour conversion pass inside VideoToolbox,
+        // which is what malfunctioned on iOS 16 hardware decoders for this High-profile stream.
         let attributes: [CFString: Any] = [
-            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
-            kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
-            kCVPixelBufferMetalCompatibilityKey: true
+            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary
         ]
+        // The app's local display already owns a hardware decoder for this stream. Where the
+        // public switch exists, keep the secondary decode on the software decoder so the two do
+        // not compete for the same limited hardware sessions.
+        var specification: CFDictionary?
+        if #available(iOS 17.0, *) {
+            specification = [kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder: false] as CFDictionary
+        }
         var record = VTDecompressionOutputCallbackRecord(
             decompressionOutputCallback: jpegRelayDecompressionCallback,
             decompressionOutputRefCon: Unmanaged.passUnretained(callbackBox).toOpaque())
@@ -184,12 +194,11 @@ final class JPEGRelay {
         let sessionStatus = VTDecompressionSessionCreate(
             allocator: kCFAllocatorDefault,
             formatDescription: description,
-            decoderSpecification: nil,
+            decoderSpecification: specification,
             imageBufferAttributes: attributes as CFDictionary,
             outputCallback: &record,
             decompressionSessionOut: &session)
         guard sessionStatus == noErr, let session else { throw JPEGRelayError.create(sessionStatus) }
-        _ = VTSessionSetProperty(session, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
         return session
     }
 }

@@ -867,6 +867,11 @@ final class VideoOutputServer {
         if hasJPEGViewer, parameters.codec == .h264, parameters.isComplete, let decoderRecord {
             ensureJPEGRelay(decoderRecord: decoderRecord)
             jpegRelay?.feed(sample: sample, keyframe: keyframe)
+            // Unlike the HLS timers, nothing else asks CarPlay for an IDR while a JPEG decoder is
+            // waiting for one after a rebuild; without a request a static screen never resumes.
+            if jpegRelay?.isWaitingForKeyframe == true, !hlsKeyframeRecent {
+                onKeyframeRequest?(CWL("JPEG 等待关键帧"))
+            }
         }
         if let hls, let format {
             let event = hls.append(sample: sample, keyframe: keyframe, format: format, arrivalUs: Self.nowUs())
