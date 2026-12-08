@@ -134,7 +134,7 @@ final class JPEGRelay {
         guard let cgImage = context.createCGImage(image, from: image.extent) else { return }
         let jpeg = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(jpeg, "public.jpeg" as CFString, 1, nil) else { return }
-        CGImageDestinationAddImage(destination, cgImage, [kCGImageDestinationLossyCompressionQuality: 0.55] as CFDictionary)
+        CGImageDestinationAddImage(destination, cgImage, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
         guard CGImageDestinationFinalize(destination), jpeg.length > 0 else { return }
         sendCount += 1
         if sendCount == 1 { onLog?(CWL("JPEG 首帧已发送（{1} KB）", [String((jpeg.length + 999) / 1000)])) }
