@@ -101,7 +101,7 @@ final class TailingH264Decoder {
             )
         }
 
-        var infoFlags = VTDecodeInfoFlags([._EnableAsynchronousDecompression])
+        var infoFlags: VTDecodeInfoFlags = [._EnableAsynchronousDecompression]
         if realtime { infoFlags.insert(._1xRealTimePlayback) }
         let decodeStatus = VTDecompressionSessionDecodeFrame(
             session,
