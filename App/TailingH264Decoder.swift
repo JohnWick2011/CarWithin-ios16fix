@@ -22,15 +22,21 @@ private let tailingDecompressionCallback: VTDecompressionOutputCallback = { refe
 final class TailingH264Decoder {
     private var session: VTDecompressionSession?
     private var formatDescription: CMVideoFormatDescription?
+    private let realtime: Bool
     private let callbackBox = TailingH264DecoderCallbackBox()
     private(set) var nalUnitHeaderLength = 4
     private(set) var backendDescription = CWL("系统解码")
 
+    /// `realtime` enables VideoToolbox's frame-dropping playback mode. Modes that must present
+    /// every frame they decode (the browser JPEG relay) pass false: realtime pacing silently
+    /// stops delivering output frames once its internal clock decides they are late.
     init(
         configuration: Data,
+        realtime: Bool = true,
         output: @escaping (CVPixelBuffer) -> Void,
         failure: @escaping (Error) -> Void
     ) throws {
+        self.realtime = realtime
         callbackBox.output = output
         callbackBox.failure = failure
         try configure(configuration: configuration)
@@ -95,7 +101,8 @@ final class TailingH264Decoder {
             )
         }
 
-        var infoFlags = VTDecodeInfoFlags()
+        var infoFlags = VTDecodeInfoFlags([._EnableAsynchronousDecompression])
+        if realtime { infoFlags.insert(._1xRealTimePlayback) }
         let decodeStatus = VTDecompressionSessionDecodeFrame(
             session,
             sampleBuffer: sampleBuffer,

@@ -21,6 +21,11 @@ final class JPEGRelay {
     private var lastSendAt: DispatchTime?
     private var ciContext: CIContext?
     private var failureLogged = false
+    private var imageFailureLogged = false
+    private var decodeCount = 0
+    private var sendCount = 0
+    private var frameIndex: Int64 = 0
+    private var lastStatsAt: DispatchTime?
 
     init(queue: DispatchQueue, send: @escaping (Data) -> Void) {
         self.queue = queue
@@ -35,8 +40,11 @@ final class JPEGRelay {
         stop()
         configuration = avcC
         waitingKeyframe = true
+        decodeCount = 0; sendCount = 0; frameIndex = 0
+        failureLogged = false; imageFailureLogged = false
+        lastStatsAt = nil; lastSendAt = nil
         do {
-            decoder = try TailingH264Decoder(configuration: avcC, output: { [weak self] pixelBuffer in
+            decoder = try TailingH264Decoder(configuration: avcC, realtime: false, output: { [weak self] pixelBuffer in
                 guard let self else { return }
                 self.queue.async { self.handle(pixelBuffer: pixelBuffer) }
             }, failure: { [weak self] _ in
@@ -54,8 +62,11 @@ final class JPEGRelay {
         guard decoder != nil else { return }
         if keyframe { waitingKeyframe = false }
         guard !waitingKeyframe else { return }
+        // A small, strictly increasing timestamp: the JPEG relay decodes without the realtime
+        // pacing flag, so the actual wall-clock value does not matter.
+        frameIndex += 1
         do {
-            try decoder?.decode(sample, presentationTimeMicroseconds: Int64(DispatchTime.now().uptimeNanoseconds / 1000), isKeyframe: keyframe)
+            try decoder?.decode(sample, presentationTimeMicroseconds: frameIndex, isKeyframe: keyframe)
         } catch {
             waitingKeyframe = true
             onLog?(CWL("JPEG 模式解码中断，等待下一个关键帧：{1}", [String(describing: error.localizedDescription)]))
@@ -68,6 +79,7 @@ final class JPEGRelay {
         configuration = nil
         ciContext = nil
         lastSendAt = nil
+        frameIndex = 0
     }
 
     private func decodeFailed() {
@@ -78,19 +90,34 @@ final class JPEGRelay {
     }
 
     private func handle(pixelBuffer: CVPixelBuffer) {
+        decodeCount += 1
         // ~11 fps: every frame is still decoded (later ones reference earlier ones), but only
         // one frame per interval is encoded and sent.
         let now = DispatchTime.now()
+        if let last = lastStatsAt, now.uptimeNanoseconds - last.uptimeNanoseconds >= 5_000_000_000 {
+            onLog?(CWL("JPEG 统计：解码 {1} 帧，发送 {2} 帧", [String(decodeCount), String(sendCount)]))
+            lastStatsAt = now
+        } else if lastStatsAt == nil {
+            lastStatsAt = now
+        }
         if let last = lastSendAt, now.uptimeNanoseconds - last.uptimeNanoseconds < 90_000_000 { return }
         lastSendAt = now
         let image = CIImage(cvPixelBuffer: pixelBuffer)
         let context: CIContext
         if let ciContext { context = ciContext } else { context = CIContext(options: [.useSoftwareRenderer: false]); ciContext = context }
-        guard let cgImage = context.createCGImage(image, from: image.extent) else { return }
+        guard let cgImage = context.createCGImage(image, from: image.extent) else {
+            if !imageFailureLogged {
+                imageFailureLogged = true
+                onLog?(CWL("JPEG 模式无法从解码帧生成图片"))
+            }
+            return
+        }
         let jpeg = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(jpeg, "public.jpeg" as CFString, 1, nil) else { return }
         CGImageDestinationAddImage(destination, cgImage, [kCGImageDestinationLossyCompressionQuality: 0.55] as CFDictionary)
         guard CGImageDestinationFinalize(destination), jpeg.length > 0 else { return }
+        sendCount += 1
+        if sendCount == 1 { onLog?(CWL("JPEG 首帧已发送（{1} KB）", [String((jpeg.length + 999) / 1000)])) }
         send(jpeg as Data)
     }
 }
