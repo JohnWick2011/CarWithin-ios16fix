@@ -21,7 +21,7 @@ import Foundation
 enum BrowserReceiverPage {
     /// Sent with hello/format. An open page from an older app build reloads itself,
     /// because its in-page reconnect would otherwise keep running the old script.
-    static var version: String { "1.0.18-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
+    static var version: String { "1.0.19-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
     static var html: Data {
         if CarWithinLanguage.isEnglish,
            let url = Bundle.main.url(forResource: "Receiver.en", withExtension: "html"),
@@ -135,8 +135,10 @@ function wantsNativeHLS(){return canNativeHLS&&(forceNativeHLS||preference('sess
 const forceJPEG=/[?&]jpeg=1(?:&|$)/.test(location.search);
 function wantsJPEG(){return isIOSBrowser&&(forceJPEG||(iosMajor()&&iosMajor()<=16&&!forceWebCodecs&&!forceNativeHLS&&preference('sessionStorage','carwithin.hls')!=='1'))}
 let jpegMode=false,jpegFrames=0,jpegCtx=null,jpegURL=null;
-// JPEG frame rate (5–30). 30 gives the smoothest picture; lower it on a slow link or a hot phone.
-const jpegFPS=Math.max(5,Math.min(30,parseInt((location.search.match(/[?&]fps=(\d+)/)||[])[1])||30));
+// JPEG frame rate normally comes from 输出设置 › 高级 on the iPhone; ?fps=5..60 overrides it
+// for this page only (0 = use the iPhone setting).
+const jpegFPSParam=(location.search.match(/[?&]fps=(\d+)/)||[])[1];
+const jpegFPS=jpegFPSParam?Math.max(5,Math.min(60,parseInt(jpegFPSParam)||30)):0;
 function rememberNativeHLS(){preference('sessionStorage','carwithin.hls','1')}
 let recentForegroundInteraction=0;
 function noteForegroundInteraction(){recentForegroundInteraction=performance.now()+30000}
@@ -549,7 +551,7 @@ function connect(){
   }
   if(jpegMode){
    receiverReady=true;setStatus('已连接，正在接收 JPEG 低延迟画面');
-   send({type:'ready',decoder:'jpeg',jpegFPS,viewer:viewerID,audioClock:!!AudioContextClass});sendDisplay();requestAudio();
+   send({type:'ready',decoder:'jpeg',jpegFPS:jpegFPS||undefined,viewer:viewerID,audioClock:!!AudioContextClass});sendDisplay();requestAudio();
    startJPEGWatch();
    return
   }
@@ -966,7 +968,7 @@ setInterval(()=>{
  if(statsEl.hidden&&!debug){bytesIn=0;latencies=[];return}
  let lines;
  if(jpegMode){
-  lines=[`${connectionProtocol} · JPEG 低延迟 ${jpegFPS} fps · ${perfMode}`,`显示 ${((jpegFrames-lastDrawn)/dt).toFixed(0)} fps · 累计 ${jpegFrames} 帧`];
+  lines=[`${connectionProtocol} · JPEG 低延迟${jpegFPS?' '+jpegFPS+' fps':''} · ${perfMode}`,`显示 ${((jpegFrames-lastDrawn)/dt).toFixed(0)} fps · 累计 ${jpegFrames} 帧`];
   lastDrawn=jpegFrames;
  }else if(useWebCodecs){
   const sorted=latencies.slice().sort((a,b)=>a-b),p=q=>sorted.length?sorted[Math.min(sorted.length-1,Math.floor(q*sorted.length))].toFixed(0):'-';

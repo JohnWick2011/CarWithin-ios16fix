@@ -121,6 +121,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let noBonjourStartGateSwitch = UISwitch()
     private let performanceControl = ChoiceMenu(items: BrowserPerformance.allCases.map(\.title))
     private let showTouchesSwitch = UISwitch()
+    private let jpegQualityControl = ChoiceMenu(items: JPEGRelay.qualityValues.map { String(format: "%.1f", $0) })
+    private let jpegFrameRateControl = ChoiceMenu(items: ["30 fps", "60 fps"])
     private let carButtonSwitch = UISwitch()
     private static let customVehicleIconKey = "customVehicleButtonPNG"
     private var customVehicleIcon: Data? { UserDefaults.standard.data(forKey: Self.customVehicleIconKey) }
@@ -1283,11 +1285,20 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         defaults.set(wuyangSizeControl.selectedSegmentIndex, forKey: "wuyangSizeIndex")
         defaults.set(wuyangSizeField.text ?? "", forKey: "wuyangSizeCustom")
         defaults.set(selectedPerformance.rawValue, forKey: "browserPerformance")
+        defaults.set(JPEGRelay.qualityValues[max(0, jpegQualityControl.selectedSegmentIndex)], forKey: "jpegQuality")
+        defaults.set(jpegFrameRateControl.selectedSegmentIndex == 1 ? 60 : 30, forKey: "jpegFPS")
         defaults.set(autoRestartSwitch.isOn, forKey: "autoRestart")
         defaults.set(showTouchesSwitch.isOn, forKey: "showTouches")
         defaults.set(carButtonSwitch.isOn, forKey: "carButton")
     }
     private var selectedPerformance: BrowserPerformance { BrowserPerformance.allCases[max(0, performanceControl.selectedSegmentIndex)] }
+    /// JPEG 质量/帧率在运行中也可修改：保存后立即应用到正在推送的浏览器画面。
+    @objc private func jpegSettingChanged() {
+        let defaults = UserDefaults.standard
+        defaults.set(JPEGRelay.qualityValues[max(0, jpegQualityControl.selectedSegmentIndex)], forKey: "jpegQuality")
+        defaults.set(jpegFrameRateControl.selectedSegmentIndex == 1 ? 60 : 30, forKey: "jpegFPS")
+        receiver.refreshBrowserJPEGSettings()
+    }
     private var followsCarScreen: Bool { sizeModeControl.selectedSegmentIndex == 0 }
     /// The screen CWL("跟随车机") sizes for: reported in this run, else the ticked or latest saved one.
     private var targetScreen: CarScreen? { outputMode == .browser ? reportedScreen ?? CarScreenStore.preferred() : nil }
@@ -3010,6 +3021,9 @@ extension ReceiverViewController {
         wuyangSizeField.keyboardType = .numbersAndPunctuation
         performanceControl.selectedSegmentIndex = BrowserPerformance.allCases.firstIndex(of:
             BrowserPerformance(rawValue: defaults.string(forKey: "browserPerformance") ?? "") ?? .auto) ?? 0
+        jpegQualityControl.selectedSegmentIndex = JPEGRelay.qualityValues.firstIndex(of: JPEGRelay.savedQuality()) ?? 1
+        jpegFrameRateControl.selectedSegmentIndex = JPEGRelay.savedFramesPerSecond() == 60 ? 1 : 0
+        [jpegQualityControl, jpegFrameRateControl].forEach { $0.addTarget(self, action: #selector(jpegSettingChanged), for: .valueChanged) }
         autoRestartSwitch.isOn = defaults.object(forKey: "autoRestart") as? Bool ?? false
         showTouchesSwitch.isOn = defaults.bool(forKey: "showTouches")
         carButtonSwitch.isOn = defaults.object(forKey: "carButton") as? Bool ?? true
@@ -4392,9 +4406,11 @@ extension ReceiverViewController {
         return [
             browser,
             SettingsSection(CWL("HTTP · 兼容模式"), httpRows),
-            SettingsSection(CWL("高级"), footer: CWL("浏览器性能默认自动。低延迟频繁跳帧时会回到兼容模式。"), [
+            SettingsSection(CWL("高级"), footer: CWL("浏览器性能默认自动。低延迟频繁跳帧时会回到兼容模式。JPEG 画质与帧率用于 iOS 16 浏览器的低延迟画面，修改后立即生效；60 fps 需要 CarPlay 视频本身也是 60 fps（显示设置中的帧率）。"), [
                 .control(CWL("浏览器性能"), icon: ("speedometer", .systemBlue), performanceControl),
-                .control(CWL("显示触摸点"), icon: ("hand.tap.fill", .systemOrange), showTouchesSwitch)
+                .control(CWL("显示触摸点"), icon: ("hand.tap.fill", .systemOrange), showTouchesSwitch),
+                .control(CWL("JPEG 画质"), icon: ("photo", .systemPurple), jpegQualityControl),
+                .control(CWL("JPEG 帧率"), icon: ("timer", .systemPink), jpegFrameRateControl)
             ])
         ]
     }

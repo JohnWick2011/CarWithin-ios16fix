@@ -140,8 +140,9 @@ final class VideoOutputServer {
     /// Local H.264 → JPEG pipeline for iOS 16 pages (no WebCodecs/MSE, HLS buffers seconds).
     private var jpegRelay: JPEGRelay?
     private var jpegRelayConfiguration: Data?
-    /// Frames per second the newest JPEG page asked for (page sends jpegFPS; default 30).
-    private var jpegFramesPerSecond = 30
+    /// Frames per second for the JPEG relay: the 输出设置 › 高级 value, or the ?fps= a page
+    /// passes in its ready message when it explicitly asks for one.
+    private var jpegFramesPerSecond = JPEGRelay.savedFramesPerSecond()
     #if DEBUG
     private var airPlayRequestDiagnostics = Set<String>()
     #endif
@@ -630,7 +631,7 @@ final class VideoOutputServer {
             client.nativeHLS = nativeHLS
             client.jpegViewer = jpeg
             if jpeg, let fps = (object["jpegFPS"] as? NSNumber)?.intValue {
-                jpegFramesPerSecond = max(5, min(30, fps))
+                jpegFramesPerSecond = max(5, min(60, fps))
                 jpegRelay?.setFramesPerSecond(jpegFramesPerSecond)
             }
             client.waitingForIDR = !(nativeHLS || jpeg)
@@ -785,6 +786,7 @@ final class VideoOutputServer {
         }
         relay.onLog = { [weak self] in self?.onLog?($0) }
         relay.setFramesPerSecond(jpegFramesPerSecond)
+        relay.setQuality(JPEGRelay.savedQuality())
         relay.configure(avcC: decoderRecord)
         jpegRelay = relay
         report(CWL("JPEG 低延迟通道已创建（H.264 → JPEG，最高 {1} fps）", [String(jpegFramesPerSecond)]))
@@ -794,6 +796,16 @@ final class VideoOutputServer {
     private var hlsKeyframeRecent: Bool {
         guard let last = hlsLastKeyframeAt else { return false }
         return DispatchTime.now().uptimeNanoseconds - last.uptimeNanoseconds < 900_000_000
+    }
+
+    /// Applies the 输出设置 › 高级 JPEG quality and frame rate to a running relay.
+    func refreshJPEGSettings() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.jpegFramesPerSecond = JPEGRelay.savedFramesPerSecond()
+            self.jpegRelay?.setFramesPerSecond(self.jpegFramesPerSecond)
+            self.jpegRelay?.setQuality(JPEGRelay.savedQuality())
+        }
     }
 
     private func releaseJPEGRelayIfUnused() {
@@ -1150,7 +1162,8 @@ final class VideoOutputServer {
         generation = UUID(); listener?.cancel(); listener = nil
         secureListener?.cancel(); secureListener = nil; securePort = nil
         httpsRoot = nil; hls = nil; browserAudio = false; airPlayHLS = false; httpPort = 0; hlsLastKeyframeAt = nil
-        jpegRelay?.stop(); jpegRelay = nil; jpegRelayConfiguration = nil; jpegFramesPerSecond = 30
+        jpegRelay?.stop(); jpegRelay = nil; jpegRelayConfiguration = nil
+        jpegFramesPerSecond = JPEGRelay.savedFramesPerSecond()
         #if DEBUG
         airPlayRequestDiagnostics.removeAll()
         #endif

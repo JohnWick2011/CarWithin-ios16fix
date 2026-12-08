@@ -14,6 +14,17 @@ import VideoToolbox
 /// disables VideoToolbox's reordering buffer. Without that attachment the decoder held output
 /// frames and finally returned kVTVideoDecoderMalfunctionErr on this stream.
 final class JPEGRelay {
+    /// JPEG quality options offered in 输出设置 › 高级 (saved as "jpegQuality", default 0.8).
+    static let qualityValues: [Double] = [0.5, 0.8, 1.0]
+    static func savedQuality() -> Double {
+        let value = UserDefaults.standard.double(forKey: "jpegQuality")
+        return qualityValues.contains(value) ? value : 0.8
+    }
+    /// Frame-rate options offered in 输出设置 › 高级 (saved as "jpegFPS", default 30).
+    static func savedFramesPerSecond() -> Int {
+        UserDefaults.standard.integer(forKey: "jpegFPS") == 60 ? 60 : 30
+    }
+
     var onLog: ((String) -> Void)?
 
     private let queue: DispatchQueue
@@ -29,6 +40,7 @@ final class JPEGRelay {
     /// Every access unit is decoded (later frames reference earlier ones); this bounds how many
     /// of the decoded pictures are encoded and sent. 30 fps by default, ?fps= on the page lowers it.
     private var sendIntervalNanos: UInt64 = 33_000_000
+    private var quality = JPEGRelay.savedQuality()
     private var lastSendAt: DispatchTime?
     private var ciContext: CIContext?
     private var decodeCount = 0
@@ -79,10 +91,16 @@ final class JPEGRelay {
         }
     }
 
-    /// Call on `queue`. Clamped to 5...30 frames per second.
+    /// Call on `queue`. Clamped to 5...60 frames per second; the picture can never exceed the
+    /// CarPlay stream's own frame rate.
     func setFramesPerSecond(_ fps: Int) {
-        let clamped = max(5, min(30, fps))
+        let clamped = max(5, min(60, fps))
         sendIntervalNanos = UInt64(1_000_000_000 / clamped)
+    }
+
+    /// Call on `queue`.
+    func setQuality(_ value: Double) {
+        quality = max(0.3, min(1.0, value))
     }
 
     func stop() {
@@ -144,7 +162,7 @@ final class JPEGRelay {
         guard let cgImage = context.createCGImage(image, from: image.extent) else { return }
         let jpeg = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(jpeg, "public.jpeg" as CFString, 1, nil) else { return }
-        CGImageDestinationAddImage(destination, cgImage, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
+        CGImageDestinationAddImage(destination, cgImage, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
         guard CGImageDestinationFinalize(destination), jpeg.length > 0 else { return }
         sendCount += 1
         if sendCount == 1 { onLog?(CWL("JPEG 首帧已发送（{1} KB）", [String((jpeg.length + 999) / 1000)])) }

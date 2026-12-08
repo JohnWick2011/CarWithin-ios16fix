@@ -453,6 +453,9 @@ final class NativeReceiver {
         }
     }
     /// Thread-safe entry for decoders (local display, browser viewers) that need a fresh keyframe.
+    /// 输出设置 › 高级 changed the JPEG quality or frame rate while a browser viewer is connected.
+    func refreshBrowserJPEGSettings() { videoOutput.refreshJPEGSettings() }
+
     func requestKeyFrame(reason: String) {
         queue.async { [weak self] in self?.requestKeyFrameOnQueue(reason: reason) }
     }
