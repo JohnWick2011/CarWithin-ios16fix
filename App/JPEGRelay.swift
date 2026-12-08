@@ -24,6 +24,7 @@ final class JPEGRelay {
     private var imageFailureLogged = false
     private var decodeCount = 0
     private var sendCount = 0
+    private var malfunctions = 0
     private var frameIndex: Int64 = 0
     private var lastStatsAt: DispatchTime?
 
@@ -40,7 +41,7 @@ final class JPEGRelay {
         stop()
         configuration = avcC
         waitingKeyframe = true
-        decodeCount = 0; sendCount = 0; frameIndex = 0
+        decodeCount = 0; sendCount = 0; malfunctions = 0; frameIndex = 0
         failureLogged = false; imageFailureLogged = false
         lastStatsAt = nil; lastSendAt = nil
         do {
@@ -68,8 +69,13 @@ final class JPEGRelay {
         do {
             try decoder?.decode(sample, presentationTimeMicroseconds: frameIndex, isKeyframe: keyframe)
         } catch {
+            // A failed session (kVTVideoDecoderMalfunctionErr) keeps failing until it is rebuilt;
+            // rebuilding also covers the case where CarPlay changed its encoder parameters.
+            decoder?.invalidate()
+            decoder = nil
             waitingKeyframe = true
-            onLog?(CWL("JPEG 模式解码中断，等待下一个关键帧：{1}", [String(describing: error.localizedDescription)]))
+            malfunctions += 1
+            onLog?(CWL("JPEG 模式解码中断（{1}），已重建解码器", [String(describing: error.localizedDescription)]))
         }
     }
 
@@ -83,10 +89,11 @@ final class JPEGRelay {
     }
 
     private func decodeFailed() {
+        decoder?.invalidate()
+        decoder = nil
         waitingKeyframe = true
-        guard !failureLogged else { return }
-        failureLogged = true
-        onLog?(CWL("JPEG 模式解码器报告失败，将在下一个关键帧恢复"))
+        malfunctions += 1
+        onLog?(CWL("JPEG 模式解码器异常，已重建，等待下一个关键帧"))
     }
 
     private func handle(pixelBuffer: CVPixelBuffer) {
@@ -95,7 +102,8 @@ final class JPEGRelay {
         // one frame per interval is encoded and sent.
         let now = DispatchTime.now()
         if let last = lastStatsAt, now.uptimeNanoseconds - last.uptimeNanoseconds >= 5_000_000_000 {
-            onLog?(CWL("JPEG 统计：解码 {1} 帧，发送 {2} 帧", [String(decodeCount), String(sendCount)]))
+            onLog?(CWL("JPEG 统计：解码 {1} 帧，发送 {2} 帧，异常 {3} 次",
+                [String(decodeCount), String(sendCount), String(malfunctions)]))
             lastStatsAt = now
         } else if lastStatsAt == nil {
             lastStatsAt = now
