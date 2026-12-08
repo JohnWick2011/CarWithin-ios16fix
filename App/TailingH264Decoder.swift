@@ -27,9 +27,11 @@ final class TailingH264Decoder {
     private(set) var nalUnitHeaderLength = 4
     private(set) var backendDescription = CWL("系统解码")
 
-    /// `realtime` enables VideoToolbox's frame-dropping playback mode. Modes that must present
-    /// every frame they decode (the browser JPEG relay) pass false: realtime pacing silently
-    /// stops delivering output frames once its internal clock decides they are late.
+    /// `realtime` enables VideoToolbox's asynchronous, frame-dropping playback mode. Modes that
+    /// must present every frame they decode (the browser JPEG relay) pass false: realtime pacing
+    /// silently stops delivering output frames, and the asynchronous pipeline itself can hold
+    /// output indefinitely. Without the flag every decode call emits its output synchronously
+    /// through the callback before returning.
     init(
         configuration: Data,
         realtime: Bool = true,
@@ -103,8 +105,11 @@ final class TailingH264Decoder {
 
         // Decode flags belong to VTDecodeFrameFlags (the `flags:` argument); VTDecodeInfoFlags
         // is the output-only structure that reports dropped or damaged frames.
-        var frameFlags: VTDecodeFrameFlags = [._EnableAsynchronousDecompression]
-        if realtime { frameFlags.insert(._1xRealTimePlayback) }
+        var frameFlags: VTDecodeFrameFlags = []
+        if realtime {
+            frameFlags.insert(._EnableAsynchronousDecompression)
+            frameFlags.insert(._1xRealTimePlayback)
+        }
         var infoFlags = VTDecodeInfoFlags()
         let decodeStatus = VTDecompressionSessionDecodeFrame(
             session,
