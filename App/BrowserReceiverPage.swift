@@ -21,7 +21,7 @@ import Foundation
 enum BrowserReceiverPage {
     /// Sent with hello/format. An open page from an older app build reloads itself,
     /// because its in-page reconnect would otherwise keep running the old script.
-    static var version: String { "1.0.16-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
+    static var version: String { "1.0.17-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
     static var html: Data {
         if CarWithinLanguage.isEnglish,
            let url = Bundle.main.url(forResource: "Receiver.en", withExtension: "html"),
@@ -989,8 +989,11 @@ setInterval(()=>{
 // ---------- input ----------
 const fingers=new Map();let nextFingerId=0;
 function picture(){
- const el=useWebCodecs?view:video,r=el.getBoundingClientRect();
- const vw=(useWebCodecs?view.width:video.videoWidth)||16,vh=(useWebCodecs?view.height:video.videoHeight)||9;
+ // The canvas carries the picture in WebCodecs and JPEG modes; the <video> element only in
+ // MSE/native HLS. A hidden element reports a zero rect, which collapsed every touch to one corner.
+ const canvasMode=useWebCodecs||jpegMode;
+ const el=canvasMode?view:video,r=el.getBoundingClientRect();
+ const vw=(canvasMode?view.width:video.videoWidth)||16,vh=(canvasMode?view.height:video.videoHeight)||9;
  const s=Math.min(r.width/vw,r.height/vh),w=vw*s,h=vh*s;return{x0:r.left+(r.width-w)/2,y0:r.top+(r.height-h)/2,w,h}
 }
 function sendFingers(){
