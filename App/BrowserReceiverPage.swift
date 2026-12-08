@@ -21,7 +21,7 @@ import Foundation
 enum BrowserReceiverPage {
     /// Sent with hello/format. An open page from an older app build reloads itself,
     /// because its in-page reconnect would otherwise keep running the old script.
-    static var version: String { "1.0.15-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
+    static var version: String { "1.0.16-" + (CarWithinLanguage.isEnglish ? "en" : "zh") }
     static var html: Data {
         if CarWithinLanguage.isEnglish,
            let url = Bundle.main.url(forResource: "Receiver.en", withExtension: "html"),
@@ -329,6 +329,21 @@ function drawJPEGViaImage(blob){
  img.onload=()=>drawJPEG(img);
  img.src=jpegURL;
 }
+// If no JPEG frame arrives (H.265 output, decoder failure, older server), fall back to the
+// native HLS player instead of leaving the tab black.
+let jpegWatchStarted=0;
+function startJPEGWatch(){
+ jpegWatchStarted=performance.now();
+ const timer=setInterval(()=>{
+  if(!jpegMode){clearInterval(timer);return}
+  if(jpegFrames>0){clearInterval(timer);return}
+  const t=performance.now()-jpegWatchStarted;
+  if(t<5000)return;
+  clearInterval(timer);
+  report('error',`JPEG 模式 5 秒无画面（帧 ${jpegFrames}，编码 ${helloCodec||'未知'}），切换 Safari 原生 HLS`);
+  jpegMode=false;rememberNativeHLS();teardown();boot();
+ },1000);
+}
 function drawJPEG(bitmap){
  const w=bitmap.width,h=bitmap.height;
  if(!w||!h)return;
@@ -533,6 +548,7 @@ function connect(){
   if(jpegMode){
    receiverReady=true;setStatus('已连接，正在接收 JPEG 低延迟画面');
    send({type:'ready',decoder:'jpeg',viewer:viewerID,audioClock:!!AudioContextClass});sendDisplay();requestAudio();
+   startJPEGWatch();
    return
   }
   const ready=()=>{
@@ -552,6 +568,8 @@ function onText(m){
   showTouches=!!m.showTouches;audioOffered=!!m.audio;ensureAudioPlayback();
   httpPort=typeof m.httpPort==='number'?m.httpPort:0;localTLS=!!m.localTLS;
   if(typeof m.codec==='string')helloCodec=m.codec;
+  // The JPEG path only decodes H.264; H.265 output goes straight to native HLS.
+  if(jpegMode&&helloCodec.indexOf('H.265')>=0){jpegMode=false;rememberNativeHLS();teardown();boot();return}
   // The first native-HLS attempt can run before this message arrives.
   if(nativeHLS&&video.readyState<2&&switchToHTTPForHLS())return;
   // Plain HTTP cannot run WebCodecs; offer the HTTPS page when CarWithin serves one.

@@ -780,6 +780,7 @@ final class VideoOutputServer {
         relay.onLog = { [weak self] in self?.onLog?($0) }
         relay.configure(avcC: decoderRecord)
         jpegRelay = relay
+        report(CWL("JPEG 低延迟通道已创建（H.264 → JPEG，约 11 fps）"))
     }
 
     /// True while the source is already delivering keyframes on its own.
