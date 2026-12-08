@@ -46,7 +46,7 @@ final class JPEGRelay {
         configuration = avcC
         waitingKeyframe = true
         do {
-            session = try Self.makeSession(avcC: avcC, callbackBox: callbackBox)
+            session = try makeSession(avcC: avcC)
         } catch {
             session = nil
             onLog?(CWL("JPEG 模式无法创建解码器：{1}", [String(describing: error.localizedDescription)]))
@@ -64,7 +64,7 @@ final class JPEGRelay {
         } catch {
             // A malfunctioned session keeps failing until it is rebuilt; rebuilding also covers
             // the case where CarPlay changed its encoder parameters underneath us.
-            session?.invalidate()
+            if let session { VTDecompressionSessionInvalidate(session) }
             session = nil
             format = nil
             waitingKeyframe = true
@@ -74,7 +74,7 @@ final class JPEGRelay {
     }
 
     func stop() {
-        session?.invalidate()
+        if let session { VTDecompressionSessionInvalidate(session) }
         session = nil
         format = nil
         configuration = nil
@@ -140,7 +140,7 @@ final class JPEGRelay {
     }
 
     private func decodeFailed() {
-        session?.invalidate()
+        if let session { VTDecompressionSessionInvalidate(session) }
         session = nil
         format = nil
         waitingKeyframe = true
