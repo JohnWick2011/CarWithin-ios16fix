@@ -8,6 +8,9 @@
 
  [下载地址](https://github.com/JohnWick2011/CarWithin-ios16fix/releases)
 
+## 1.8 更新
+- 修复之前版本输出选择浏览器时黑屏的问题，建议选择https地址。
+
 ## 1.7 更新
 - 修复之前版本调整CarPlay图标大小无效的问题。
 
