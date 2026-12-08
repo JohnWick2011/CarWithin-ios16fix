@@ -56,17 +56,17 @@ final class JPEGRelay {
     /// Call on `queue` with one length-prefixed access unit (AVCC layout, 4-byte lengths).
     func feed(sample: Data, keyframe: Bool) {
         if session == nil, let configuration { configure(avcC: configuration) }
-        guard let session, let format else { return }
+        guard let activeSession = session, let activeFormat = format else { return }
         if keyframe { waitingKeyframe = false }
         guard !waitingKeyframe else { return }
         do {
-            try decode(sample, session: session, format: format)
+            try decode(sample, session: activeSession, format: activeFormat)
         } catch {
             // A malfunctioned session keeps failing until it is rebuilt; rebuilding also covers
             // the case where CarPlay changed its encoder parameters underneath us.
-            if let session = session { VTDecompressionSessionInvalidate(session) }
-            session = nil
-            format = nil
+            VTDecompressionSessionInvalidate(activeSession)
+            self.session = nil
+            self.format = nil
             waitingKeyframe = true
             malfunctions += 1
             onLog?(CWL("JPEG 模式解码中断（{1}），已重建解码器", [String(describing: error.localizedDescription)]))
